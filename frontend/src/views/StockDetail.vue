@@ -203,18 +203,20 @@ let refreshTimer: ReturnType<typeof setInterval> | null = null
 const activePeriod = ref<KlinePeriod>('day')
 const renderedPeriod = ref<KlinePeriod>('day')
 const compactChart = ref(false)
+const MAX_OVERLAY_SYMBOLS = 12
+const OVERLAY_STORAGE_KEY = 'stock-detail-overlays-v1'
 const chartLoading = ref(false)
 const klineData = ref<KlinePoint[]>([])
 const intradayData = ref<any[]>([])
 const overlayTimelineSeries = ref<TimelineOverlaySeries[]>([])
 const compareSeries = ref<CompareSeries[]>([])
-const overlaySymbols = ref<string[]>(['000001.SH'])
-const overlayLabels = ref<Record<string, string>>({ '000001.SH': '上证指数' })
+const overlaySelections = ref(loadOverlaySelections())
+const overlaySymbols = computed(() => overlaySelections.value.map(item => item.symbol))
+const overlayLabels = computed(() => Object.fromEntries(overlaySelections.value.map(item => [item.symbol, item.name])))
 const overlayInput = ref('')
 const overlaySearchLoading = ref(false)
 const showLimitUpHighlight = ref(true)
 const showOverlay = ref(true)
-const MAX_OVERLAY_SYMBOLS = 12
 const KLINE_UP_COLOR = '#ef232a'
 const KLINE_DOWN_COLOR = '#14a058'
 const KLINE_LIMIT_UP_COLOR = '#b00020'
@@ -240,6 +242,11 @@ const GRID_BOTTOM_SPACE = 54
 interface OverlaySuggestion extends StockSearchItem {
   value: string
   display: string
+}
+
+interface OverlaySelection {
+  symbol: string
+  name?: string
 }
 
 interface TimelineOverlaySeries {
@@ -393,10 +400,34 @@ function normalizeDirectOverlaySymbol(value: string): string {
   return `${match[1]}.${market}`
 }
 
-function rememberOverlayLabel(symbol: string, name?: string) {
-  if (!name || name === symbol) return
-  overlayLabels.value = { ...overlayLabels.value, [symbol]: name }
+function loadOverlaySelections(): OverlaySelection[] {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(OVERLAY_STORAGE_KEY) ?? 'null')
+    if (Array.isArray(stored)) {
+      const selections = new Map<string, OverlaySelection>()
+      for (const item of stored) {
+        if (typeof item?.symbol !== 'string') continue
+        const symbol = normalizeDirectOverlaySymbol(item.symbol)
+        if (!symbol || selections.has(symbol)) continue
+        const name = typeof item.name === 'string' ? item.name.trim() : ''
+        selections.set(symbol, { symbol, name: name !== symbol ? name || undefined : undefined })
+        if (selections.size === MAX_OVERLAY_SYMBOLS) break
+      }
+      return [...selections.values()]
+    }
+  } catch {
+    // Storage may be unavailable or contain invalid JSON.
+  }
+  return [{ symbol: '000001.SH', name: '上证指数' }]
 }
+
+watch(overlaySelections, selections => {
+  try {
+    localStorage.setItem(OVERLAY_STORAGE_KEY, JSON.stringify(selections))
+  } catch {
+    // Keep this page usable when the browser blocks storage.
+  }
+}, { flush: 'sync' })
 
 function formatOverlayTag(symbol: string): string {
   const name = overlayLabels.value[symbol]
@@ -444,8 +475,7 @@ function addResolvedOverlaySymbol(symbol: string, name?: string) {
     return
   }
 
-  rememberOverlayLabel(symbol, name)
-  overlaySymbols.value = [...overlaySymbols.value, symbol]
+  overlaySelections.value = [...overlaySelections.value, { symbol, name: name === symbol ? undefined : name }]
   overlayInput.value = ''
   showOverlay.value = true
   refreshOverlayData()
@@ -502,7 +532,7 @@ async function addOverlaySymbol() {
 }
 
 function removeOverlaySymbol(symbol: string) {
-  overlaySymbols.value = overlaySymbols.value.filter(item => item !== symbol)
+  overlaySelections.value = overlaySelections.value.filter(item => item.symbol !== symbol)
   updateChart(true)
   refreshOverlayData()
 }
@@ -735,7 +765,7 @@ function buildOverlayCandleData(points: (ComparePoint | null)[], index: number) 
 function tooltipLine(label: string, value: string, color: string): string {
   return `<div style="display:flex;gap:8px;align-items:center;white-space:nowrap;">
     <span style="width:8px;height:8px;border-radius:999px;background:${color};display:inline-block;"></span>
-    <span style="min-width:70px;color:#64748b;">${label}</span>
+    <span style="min-width:70px;color:#64748b;">${echarts.format.encodeHTML(label)}</span>
     <strong style="color:#111827;">${value}</strong>
   </div>`
 }
