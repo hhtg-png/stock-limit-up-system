@@ -196,9 +196,13 @@ const bigOrders = ref<BigOrder[]>([])
 
 const chartRef = ref<HTMLElement>()
 let chart: echarts.ECharts | null = null
+let chartResizeObserver: ResizeObserver | undefined
+let latestChartRequest = 0
 let refreshTimer: ReturnType<typeof setInterval> | null = null
 
 const activePeriod = ref<KlinePeriod>('day')
+const renderedPeriod = ref<KlinePeriod>('day')
+const compactChart = ref(false)
 const chartLoading = ref(false)
 const klineData = ref<KlinePoint[]>([])
 const intradayData = ref<any[]>([])
@@ -210,17 +214,13 @@ const overlayInput = ref('')
 const overlaySearchLoading = ref(false)
 const showLimitUpHighlight = ref(true)
 const showOverlay = ref(true)
-const MAX_PRICE_CHARTS = 6
-const MAX_OVERLAY_SYMBOLS = MAX_PRICE_CHARTS - 1
+const MAX_OVERLAY_SYMBOLS = 12
 const KLINE_UP_COLOR = '#ef232a'
 const KLINE_DOWN_COLOR = '#14a058'
 const KLINE_LIMIT_UP_COLOR = '#b00020'
-const OVERLAY_PALETTE = [
-  { base: '#2563eb', limit: '#1d4ed8' },
-  { base: '#f59e0b', limit: '#b45309' },
-  { base: '#059669', limit: '#047857' },
-  { base: '#7c3aed', limit: '#5b21b6' },
-  { base: '#0891b2', limit: '#0e7490' }
+const OVERLAY_COLORS = [
+  '#2563eb', '#b45309', '#059669', '#7c3aed', '#0891b2', '#be185d',
+  '#4d7c0f', '#c2410c', '#475569', '#0f766e', '#a21caf', '#4338ca'
 ]
 const MA_CONFIGS = [
   { name: 'MA3', window: 3, color: '#f97316', width: 1.2 },
@@ -230,6 +230,8 @@ const MA_CONFIGS = [
 ]
 const activeMaNames = ref(MA_CONFIGS.map(ma => ma.name))
 const MAIN_GRID_HEIGHT = 320
+const COMPACT_GRID_HEIGHT = 240
+const TWO_COLUMN_MIN_WIDTH = 760
 const VOLUME_GRID_HEIGHT = 88
 const GRID_TOP = 36
 const GRID_GAP = 24
@@ -261,15 +263,18 @@ const filteredBigOrders = computed(() => {
   return bigOrders.value.filter(order => order.trade_volume >= threshold)
 })
 
-const visibleOverlayChartCount = computed(() => {
-  if (!showOverlay.value) return 0
-  if (activePeriod.value === 'timeline') return Math.max(overlayTimelineSeries.value.length, overlaySymbols.value.length)
-  if (isKlinePeriod(activePeriod.value)) return Math.max(compareSeries.value.length, overlaySymbols.value.length)
-  return 0
-})
+const visibleCompareSeries = computed(() => showOverlay.value
+  ? compareSeries.value.filter(overlay => overlay.data.length && overlaySymbols.value.includes(overlay.symbol))
+  : [])
+const visibleTimelineSeries = computed(() => showOverlay.value
+  ? overlayTimelineSeries.value.filter(overlay => overlay.data.length && overlaySymbols.value.includes(overlay.symbol))
+  : [])
 
 const chartHeight = computed(() => {
-  return `${Math.max(620, getKlineChartHeightPx(visibleOverlayChartCount.value))}px`
+  const overlayCount = renderedPeriod.value === 'timeline'
+    ? (intradayData.value.length ? visibleTimelineSeries.value.length : 0)
+    : (klineData.value.length ? visibleCompareSeries.value.length : 0)
+  return `${getGridMetrics(overlayCount).height}px`
 })
 
 // 是否已关注
@@ -283,13 +288,17 @@ function isKlinePeriod(period: KlinePeriod): period is 'day' | 'week' | 'month' 
 
 async function fetchChartData() {
   if (!chart) return
+  const request = ++latestChartRequest
+  const period = activePeriod.value
+  const code = stockCode.value
+  const symbols = showOverlay.value ? overlaySymbols.value : []
   chartLoading.value = true
   try {
-    if (activePeriod.value === 'timeline') {
+    if (period === 'timeline') {
       const [data, overlays] = await Promise.all([
-        getTimeline(stockCode.value),
-        showOverlay.value && overlaySymbols.value.length > 0
-          ? Promise.all(overlaySymbols.value.map(symbol =>
+        getTimeline(code),
+        symbols.length > 0
+          ? Promise.all(symbols.map(symbol =>
               getTimeline(symbol)
                 .then(result => ({
                   symbol,
@@ -304,32 +313,36 @@ async function fetchChartData() {
             ))
           : Promise.resolve([])
       ])
+      if (request !== latestChartRequest || code !== stockCode.value) return
       intradayData.value = data?.data || []
       klineData.value = []
       compareSeries.value = []
       overlayTimelineSeries.value = overlays
-    } else if (isKlinePeriod(activePeriod.value)) {
+    } else if (isKlinePeriod(period)) {
       const [kline, compares] = await Promise.all([
-        getKline(stockCode.value, { period: activePeriod.value, limit: 600 }),
-        showOverlay.value && overlaySymbols.value.length > 0
+        getKline(code, { period, limit: 600 }),
+        symbols.length > 0
           ? getCompareSeries({
-              symbols: overlaySymbols.value,
-              period: activePeriod.value,
+              symbols,
+              period,
               limit: 600
             }).catch(() => [])
           : Promise.resolve([])
       ])
+      if (request !== latestChartRequest || code !== stockCode.value) return
       klineData.value = kline.data || []
       compareSeries.value = compares
       intradayData.value = []
       overlayTimelineSeries.value = []
     }
+    renderedPeriod.value = period
     updateChart()
   } catch (e) {
+    if (request !== latestChartRequest || code !== stockCode.value) return
     console.error('Fetch chart data error:', e)
     ElMessage.warning('图表数据暂不可用')
   } finally {
-    chartLoading.value = false
+    if (request === latestChartRequest) chartLoading.value = false
   }
 }
 
@@ -341,6 +354,7 @@ function setPeriod(period: KlinePeriod) {
 
 function toggleOverlay() {
   showOverlay.value = !showOverlay.value
+  updateChart(true)
   fetchChartData()
 }
 
@@ -426,7 +440,7 @@ function addResolvedOverlaySymbol(symbol: string, name?: string) {
     return
   }
   if (overlaySymbols.value.length >= MAX_OVERLAY_SYMBOLS) {
-    ElMessage.warning(`最多显示${MAX_PRICE_CHARTS}个图（主图+${MAX_OVERLAY_SYMBOLS}个叠加）`)
+    ElMessage.warning(`最多支持${MAX_OVERLAY_SYMBOLS}个叠加标的`)
     return
   }
 
@@ -442,7 +456,7 @@ function selectOverlaySuggestion(item: OverlaySuggestion) {
 }
 
 function getOverlayBaseColor(index: number): string {
-  return OVERLAY_PALETTE[index % OVERLAY_PALETTE.length].base
+  return OVERLAY_COLORS[index % OVERLAY_COLORS.length]
 }
 
 function getOverlayLimitColor(_index: number): string {
@@ -489,6 +503,7 @@ async function addOverlaySymbol() {
 
 function removeOverlaySymbol(symbol: string) {
   overlaySymbols.value = overlaySymbols.value.filter(item => item !== symbol)
+  updateChart(true)
   refreshOverlayData()
 }
 
@@ -594,27 +609,17 @@ function withAlpha(hexColor: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`
 }
 
-function getKlineChartHeightPx(overlayCount: number): number {
+function getGridMetrics(overlayCount: number) {
   const priceChartCount = overlayCount + 1
-  const columnCount = getChartGridColumnCount(priceChartCount)
+  const columnCount = compactChart.value || priceChartCount <= 2 ? 1 : 2
+  const priceHeight = compactChart.value ? COMPACT_GRID_HEIGHT : MAIN_GRID_HEIGHT
   const priceRowCount = Math.ceil(priceChartCount / columnCount)
-  return GRID_TOP
-    + (MAIN_GRID_HEIGHT * priceRowCount)
-    + (GRID_GAP * Math.max(priceRowCount - 1, 0))
-    + GRID_GAP
-    + VOLUME_GRID_HEIGHT
-    + GRID_BOTTOM_SPACE
-}
-
-function getChartGridColumnCount(priceChartCount: number): number {
-  return priceChartCount > 2 ? 2 : 1
+  const volumeTop = GRID_TOP + priceRowCount * (priceHeight + GRID_GAP)
+  return { columnCount, priceHeight, volumeTop, height: volumeTop + VOLUME_GRID_HEIGHT + GRID_BOTTOM_SPACE }
 }
 
 function buildGridLayout(categories: string[], overlayCount: number) {
-  const totalHeight = getKlineChartHeightPx(overlayCount)
-  const priceChartCount = overlayCount + 1
-  const columnCount = getChartGridColumnCount(priceChartCount)
-  const priceRowCount = Math.ceil(priceChartCount / columnCount)
+  const { columnCount, priceHeight, volumeTop } = getGridMetrics(overlayCount)
   const grids: any[] = []
   const xAxis: any[] = []
   const yAxis: any[] = []
@@ -628,8 +633,8 @@ function buildGridLayout(categories: string[], overlayCount: number) {
   ) => {
     const gridIndex = grids.length
     grids.push({
-      left: 58,
-      right: 72,
+      left: compactChart.value ? 48 : 58,
+      right: compactChart.value ? 18 : 72,
       top: topPx,
       height: heightPx,
       ...gridOptions
@@ -660,14 +665,14 @@ function buildGridLayout(categories: string[], overlayCount: number) {
   const addPriceGrid = (slotIndex: number, yOptions: Record<string, unknown> = {}) => {
     const row = Math.floor(slotIndex / columnCount)
     const column = slotIndex % columnCount
-    const top = GRID_TOP + row * (MAIN_GRID_HEIGHT + GRID_GAP)
+    const top = GRID_TOP + row * (priceHeight + GRID_GAP)
     const gridOptions = columnCount === 1
       ? {}
       : column === 0
         ? { right: '54%' }
         : { left: '54%', right: 72 }
 
-    return addGrid(top, MAIN_GRID_HEIGHT, false, {
+    return addGrid(top, priceHeight, false, {
       splitArea: { show: true },
       position: columnCount === 2 && column === 1 ? 'right' : 'left',
       axisLabel: { formatter: '{value}' },
@@ -683,13 +688,11 @@ function buildGridLayout(categories: string[], overlayCount: number) {
     overlayGridIndexes.push(addPriceGrid(i + 1))
   }
 
-  const nextTop = GRID_TOP + priceRowCount * MAIN_GRID_HEIGHT + Math.max(priceRowCount - 1, 0) * GRID_GAP + GRID_GAP
-  const volumeGridIndex = addGrid(nextTop, VOLUME_GRID_HEIGHT, true, {
+  const volumeGridIndex = addGrid(volumeTop, VOLUME_GRID_HEIGHT, true, {
     splitNumber: 2
   })
 
   return {
-    totalHeight,
     grids,
     xAxis,
     yAxis,
@@ -763,17 +766,14 @@ function buildLinkedAxisPointerOption(xAxisIndexes: number[]) {
 function buildKlineOption() {
   const dates = klineData.value.map(item => item.date)
   const visibleMaConfigs = getVisibleMaConfigs()
-  const overlayCharts = showOverlay.value
-    ? compareSeries.value.map((overlay, index) => {
-        const pointByDate = new Map(overlay.data.map(point => [point.date, point]))
-        return {
-          overlay,
-          index,
-          name: overlayLabels.value[overlay.symbol] || overlay.name || overlay.symbol,
-          points: dates.map(date => pointByDate.get(date) ?? null)
-        }
-      })
-    : []
+  const overlayCharts = visibleCompareSeries.value.map(overlay => {
+    const pointByDate = new Map(overlay.data.map(point => [point.date, point]))
+    return {
+      colorIndex: overlaySymbols.value.indexOf(overlay.symbol),
+      name: overlayLabels.value[overlay.symbol] || overlay.name || overlay.symbol,
+      points: dates.map(date => pointByDate.get(date) ?? null)
+    }
+  })
   const layout = buildGridLayout(dates, overlayCharts.length)
   const candleData = klineData.value.map(item => ({
     value: [item.open, item.close, item.low, item.high],
@@ -835,8 +835,8 @@ function buildKlineOption() {
     })
   }
 
-  overlayCharts.forEach(({ index, name: overlayName, points }) => {
-    const baseColor = getOverlayBaseColor(index)
+  overlayCharts.forEach(({ colorIndex, name: overlayName, points }, index) => {
+    const baseColor = getOverlayBaseColor(colorIndex)
     const overlayGridIndex = layout.overlayGridIndexes[index]
     layout.yAxis[overlayGridIndex].name = overlayName
     layout.yAxis[overlayGridIndex].nameTextStyle = { color: baseColor, fontWeight: 600 }
@@ -844,7 +844,7 @@ function buildKlineOption() {
     series.push({
       name: `${overlayName}K`,
       type: 'candlestick',
-      data: buildOverlayCandleData(points, index),
+      data: buildOverlayCandleData(points, colorIndex),
       xAxisIndex: overlayGridIndex,
       yAxisIndex: overlayGridIndex,
       barMaxWidth: 16,
@@ -907,11 +907,11 @@ function buildKlineOption() {
         if (main) {
           html.push(tooltipLine(stockInfo.value.stock_name || stockCode.value, `开 ${formatNumber(main.open)} 高 ${formatNumber(main.high)} 低 ${formatNumber(main.low)} 收 ${formatNumber(main.close)}`, getLimitUpColor(main)))
         }
-        overlayCharts.forEach(({ name, points, index }) => {
+        overlayCharts.forEach(({ name, points, colorIndex }) => {
           const point = points[dataIndex]
           if (!point) return
           const suffix = showLimitUpHighlight.value && point.is_limit_up ? ' 涨停' : ''
-          html.push(tooltipLine(name, `开 ${formatNumber(point.open)} 高 ${formatNumber(point.high)} 低 ${formatNumber(point.low)} 收 ${formatNumber(point.close)}${suffix}`, getOverlayPointColor(point, index)))
+          html.push(tooltipLine(name, `开 ${formatNumber(point.open)} 高 ${formatNumber(point.high)} 低 ${formatNumber(point.low)} 收 ${formatNumber(point.close)}${suffix}`, getOverlayPointColor(point, colorIndex)))
         })
         html.push('</div>')
         return html.join('')
@@ -932,16 +932,15 @@ function buildKlineOption() {
 
 function buildTimelineOption() {
   const times = intradayData.value.map((item: any) => item.time)
-  const overlayCharts = showOverlay.value
-    ? overlayTimelineSeries.value.map((overlay, index) => {
-        const pointByTime = new Map(overlay.data.map((point: any) => [point.time, point]))
-        return {
-          ...overlay,
-          index,
-          points: times.map(time => pointByTime.get(time) ?? null)
-        }
-      })
-    : []
+  const overlayCharts = visibleTimelineSeries.value.map((overlay, index) => {
+    const pointByTime = new Map(overlay.data.map((point: any) => [point.time, point]))
+    return {
+      ...overlay,
+      index,
+      colorIndex: overlaySymbols.value.indexOf(overlay.symbol),
+      points: times.map(time => pointByTime.get(time) ?? null)
+    }
+  })
   const layout = buildGridLayout(times, overlayCharts.length)
   overlayCharts.forEach(overlay => {
     const gridIndex = layout.overlayGridIndexes[overlay.index]
@@ -969,7 +968,7 @@ function buildTimelineOption() {
         overlayCharts.forEach(overlay => {
           const point = overlay.points[dataIndex]
           if (!point) return
-          html.push(tooltipLine(overlay.name, formatNumber(point.price), getOverlayBaseColor(overlay.index)))
+          html.push(tooltipLine(overlay.name, formatNumber(point.price), getOverlayBaseColor(overlay.colorIndex)))
         })
         html.push('</div>')
         return html.join('')
@@ -1003,8 +1002,8 @@ function buildTimelineOption() {
         symbol: 'none',
         xAxisIndex: layout.overlayGridIndexes[overlay.index],
         yAxisIndex: layout.overlayGridIndexes[overlay.index],
-        lineStyle: { width: 1.6, color: getOverlayBaseColor(overlay.index) },
-        areaStyle: { color: withAlpha(getOverlayBaseColor(overlay.index), 0.08) }
+        lineStyle: { width: 1.6, color: getOverlayBaseColor(overlay.colorIndex) },
+        areaStyle: { color: withAlpha(getOverlayBaseColor(overlay.colorIndex), 0.08) }
       })),
       {
         name: '成交量',
@@ -1021,44 +1020,75 @@ function buildTimelineOption() {
 // 初始化图表
 function initChart() {
   if (!chartRef.value) return
-  chart = echarts.init(chartRef.value)
+  compactChart.value = chartRef.value.clientWidth < TWO_COLUMN_MIN_WIDTH
+  chart = echarts.init(chartRef.value, undefined, { devicePixelRatio: Math.min(window.devicePixelRatio, 2) })
+  chartResizeObserver = new ResizeObserver(resizeChart)
+  chartResizeObserver.observe(chartRef.value)
   updateChart()
 }
 
-function updateChart() {
-  if (!chart) return
-  const hasData = activePeriod.value === 'timeline'
-    ? intradayData.value.length > 0
-    : klineData.value.length > 0
+function updateChart(preserveZoom = false) {
+  nextTick(() => {
+    if (!chart) return
+    // Vue must apply the new container height before ECharts positions its grids and slider.
+    syncChartSize()
+    const isTimeline = renderedPeriod.value === 'timeline'
+    const hasData = isTimeline ? intradayData.value.length > 0 : klineData.value.length > 0
 
-  if (!hasData) {
-    chart.clear()
-    chart.setOption({
-      title: {
-        text: '暂无图表数据',
-        left: 'center',
-        top: 'middle',
-        textStyle: { color: '#94a3b8', fontSize: 14, fontWeight: 500 }
-      }
-    })
-    return
+    if (!hasData) {
+      chart.setOption({
+        title: {
+          text: '暂无图表数据',
+          left: 'center',
+          top: 'middle',
+          textStyle: { color: '#94a3b8', fontSize: 14, fontWeight: 500 }
+        }
+      }, true)
+      return
+    }
+
+    const option = isTimeline ? buildTimelineOption() : buildKlineOption()
+    const zoom = preserveZoom ? getChartZoom() : undefined
+    if (zoom) {
+      option.dataZoom.forEach(item => {
+        item.start = zoom.start ?? item.start
+        item.end = zoom.end ?? item.end
+      })
+    }
+    chart.setOption(option, true)
+  })
+}
+
+function syncChartSize() {
+  const container = chartRef.value
+  if (!chart || !container) return
+  if (chart.getWidth() !== container.clientWidth || chart.getHeight() !== container.clientHeight) {
+    chart.resize({ silent: true })
   }
-
-  chart.setOption(activePeriod.value === 'timeline' ? buildTimelineOption() : buildKlineOption(), true)
 }
 
 function resizeChart() {
-  chart?.resize()
+  if (!chartRef.value) return
+  const compact = chartRef.value.clientWidth < TWO_COLUMN_MIN_WIDTH
+  if (compact !== compactChart.value) {
+    compactChart.value = compact
+    updateChart(true)
+    return
+  }
+  syncChartSize()
+}
+
+function getChartZoom() {
+  const zoom = (chart?.getOption() as echarts.EChartsOption | undefined)?.dataZoom
+  return Array.isArray(zoom) ? zoom[0] : zoom
 }
 
 function zoomChart(delta: number) {
-  if (!chart) return
-  const option: any = chart.getOption()
-  const zoom = option.dataZoom?.[0]
+  const zoom = getChartZoom()
   if (!zoom) return
   const start = Math.max(0, Math.min(95, Number(zoom.start ?? 55) + delta))
   const end = Math.max(start + 5, Math.min(100, Number(zoom.end ?? 100) - delta))
-  chart.dispatchAction({ type: 'dataZoom', start, end })
+  chart?.dispatchAction({ type: 'dataZoom', start, end })
 }
 
 // 切换关注
@@ -1091,7 +1121,6 @@ onMounted(() => {
   nextTick(() => {
     initChart()
     fetchData()
-    window.addEventListener('resize', resizeChart)
   })
   
   // 定时刷新
@@ -1106,7 +1135,7 @@ onUnmounted(() => {
     clearInterval(refreshTimer)
     refreshTimer = null
   }
-  window.removeEventListener('resize', resizeChart)
+  chartResizeObserver?.disconnect()
   chart?.dispose()
   chart = null
 })
@@ -1119,8 +1148,6 @@ watch(stockCode, async () => {
 
 <style lang="scss" scoped>
 .stock-detail {
-  --chart-container-height: 620px;
-
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1327,10 +1354,6 @@ watch(stockCode, async () => {
   }
 }
 
-.chart-container {
-  height: var(--chart-container-height);
-}
-
 .side-panels {
   display: flex;
   flex-direction: column;
@@ -1503,10 +1526,6 @@ watch(stockCode, async () => {
 }
 
 @media (max-width: 720px) {
-  .stock-detail {
-    --chart-container-height: 480px;
-  }
-
   .stock-hero {
     gap: 12px;
     padding: 14px;

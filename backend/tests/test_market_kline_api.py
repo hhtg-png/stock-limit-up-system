@@ -417,15 +417,24 @@ class MarketKlineApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.detail, "symbols 不能为空")
         fetcher.assert_not_awaited()
 
+    async def test_get_compare_data_accepts_twelve_symbols_in_order(self):
+        symbols = [str(code) for code in range(600001, 600013)]
+
+        with patch.object(market, "_fetch_kline_from_em", AsyncMock(return_value=[])) as fetcher:
+            response = await market.get_compare_data(",".join(symbols), "day", 250)
+
+        self.assertEqual([item.symbol for item in response], symbols)
+        self.assertEqual(fetcher.await_count, 12)
+
     async def test_get_compare_data_rejects_too_many_symbols(self):
-        symbols = "600001,600002,600003,600004,600005,600006"
+        symbols = ",".join(str(code) for code in range(600001, 600014))
 
         with patch.object(market, "_fetch_kline_from_em", AsyncMock()) as fetcher:
             with self.assertRaises(market.HTTPException) as raised:
                 await market.get_compare_data(symbols, "day", 250)
 
         self.assertEqual(raised.exception.status_code, 400)
-        self.assertEqual(raised.exception.detail, "最多支持5个叠加标的")
+        self.assertEqual(raised.exception.detail, "最多支持12个叠加标的")
         fetcher.assert_not_awaited()
 
     async def test_get_kline_data_fetches_by_stock_market(self):

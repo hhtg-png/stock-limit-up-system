@@ -1,6 +1,7 @@
 """
 行情数据API
 """
+import asyncio
 import json
 import re
 from decimal import Decimal, ROUND_HALF_UP
@@ -121,7 +122,7 @@ PERIOD_TO_KLT = {
     "week": "102",
     "month": "103",
 }
-MAX_COMPARE_SYMBOLS = 5
+MAX_COMPARE_SYMBOLS = 12
 PRICE_QUANT = Decimal("0.01")
 EASTMONEY_KLINE_URL = "http://push2his.eastmoney.com/api/qt/stock/kline/get"
 EASTMONEY_DETAILS_URL = "http://push2.eastmoney.com/api/qt/stock/details/get"
@@ -1021,14 +1022,14 @@ async def get_compare_data(
     if not parsed_symbols:
         raise HTTPException(status_code=400, detail="symbols 不能为空")
     if len(parsed_symbols) > MAX_COMPARE_SYMBOLS:
-        raise HTTPException(status_code=400, detail="最多支持5个叠加标的")
+        raise HTTPException(status_code=400, detail=f"最多支持{MAX_COMPARE_SYMBOLS}个叠加标的")
 
-    result = []
-    for symbol in parsed_symbols:
+    async def fetch_symbol(symbol: str) -> CompareSeriesResponse:
         code, market, _secid = _normalize_symbol(symbol)
         points = await _fetch_kline_from_em(code, market, period, limit)
-        result.append(CompareSeriesResponse(**_build_compare_series(symbol, symbol, points)))
-    return result
+        return CompareSeriesResponse(**_build_compare_series(symbol, symbol, points))
+
+    return await asyncio.gather(*(fetch_symbol(symbol) for symbol in parsed_symbols))
 
 
 async def _fetch_timeline_from_em(stock_code: str, market: str, trade_date: date):
