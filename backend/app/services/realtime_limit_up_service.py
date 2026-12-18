@@ -339,6 +339,9 @@ class RealtimeLimitUpService:
                 stamped["_collected_at"] = collected_at
                 merged.append(stamped)
 
+            if trade_date == collected_at.date():
+                from app.services.first_reseal import observe_reseals
+                observe_reseals(trade_date, merged)
             self._pool_cache[trade_date] = merged
             self._pool_cache_time[trade_date] = time.time()
             self._pool_refresh_errors.pop(trade_date, None)

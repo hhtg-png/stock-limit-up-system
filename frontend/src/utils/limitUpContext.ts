@@ -45,14 +45,35 @@ export function sortByYesterdayFinalSealTime<T extends Pick<LimitUpRealtime, 'st
 
 type OpeningChangeField = 'yesterday_open_change_pct' | 'today_open_change_pct'
 
-export function sortByLimitUpField<T extends Pick<LimitUpRealtime, 'first_limit_up_time' | 'final_seal_time' | 'seal_amount' | 'is_one_word' | 'continuous_limit_up_days'>>(
+type SealRow = Pick<LimitUpRealtime, 'first_limit_up_time' | 'final_seal_time' | 'first_reseal_time' | 'open_count' | 'is_sealed'>
+
+export function firstReseal(row: SealRow): string {
+  if (!(row.open_count > 0)) return ''
+  const first = sortTime(row.first_limit_up_time)
+  const candidate = sortTime(row.first_reseal_time) ||
+    (row.open_count === 1 && row.is_sealed ? sortTime(row.final_seal_time) : '')
+  return candidate >= '09:30:00' && candidate <= '15:00:00' && candidate > first ? candidate : ''
+}
+
+export function monitorSealTime(row: SealRow, final = false): string {
+  const first = sortTime(final ? (row.is_sealed ? row.final_seal_time : null) : row.first_limit_up_time)
+  if (first >= '09:30:00') return first
+  if (first < '09:25:00') return ''
+  return (!final && firstReseal(row)) || '竞价封板'
+}
+
+export function sortByLimitUpField<T extends SealRow & Pick<LimitUpRealtime, 'seal_amount' | 'is_one_word' | 'continuous_limit_up_days'>>(
   items: readonly T[], field: 'time' | 'reseal_time' | 'seal_amount' | 'continuous_days',
   order: 'asc' | 'desc' = field === 'time' || field === 'reseal_time' ? 'asc' : 'desc'
 ): T[] {
   return [...items].sort((a, b) => {
     if (field === 'time' || field === 'reseal_time') {
-      const key = field === 'time' ? 'first_limit_up_time' : 'final_seal_time'
-      const aTime = sortTime(a[key]), bTime = sortTime(b[key])
+      const read = (row: T) => {
+        if (field === 'reseal_time') return firstReseal(row)
+        const first = sortTime(row.first_limit_up_time)
+        return first >= '09:30:00' ? first : first >= '09:25:00' ? firstReseal(row) : ''
+      }
+      const aTime = read(a), bTime = read(b)
       if (Boolean(aTime) !== Boolean(bTime)) return aTime ? -1 : 1
       return aTime.localeCompare(bTime) * (order === 'asc' ? 1 : -1)
     }
@@ -91,7 +112,7 @@ function escapeCsvCell(value: string | number): string {
 export function buildLimitUpCsv(items: LimitUpRealtime[]): string {
   const headers = [
     '代码', '名称', '行情日期', '昨日日期', '连板', '首封时间', '昨日首封', '昨日终封', '昨日竞价', '今日竞价',
-    '当前涨幅', '状态', '封单(万)', '成交额(亿)', '实际流通值(亿)', '涨停原因'
+    '当前涨幅', '状态', '封单(万)', '成交额(亿)', '实际流通值(亿)', '涨停原因', '首次回封', '终封时间'
   ]
   const rows = items.map(item => [
     item.stock_code,
@@ -99,7 +120,7 @@ export function buildLimitUpCsv(items: LimitUpRealtime[]): string {
     item.trade_date || '',
     item.previous_trade_date || '',
     getTodayBoardCount(item) ?? '—',
-    item.first_limit_up_time || '',
+    monitorSealTime(item),
     formatLimitUpContextTime(item.yesterday_first_limit_up_time),
     formatLimitUpContextTime(item.yesterday_final_seal_time),
     formatOpeningChangePct(item.yesterday_open_change_pct),
@@ -109,7 +130,9 @@ export function buildLimitUpCsv(items: LimitUpRealtime[]): string {
     item.seal_amount?.toFixed(0) || '',
     formatYi(item.amount),
     formatYi(item.tradable_market_value),
-    item.limit_up_reason || ''
+    item.limit_up_reason || '',
+    firstReseal(item),
+    monitorSealTime(item, true)
   ])
   return [headers, ...rows].map(row => row.map(escapeCsvCell).join(',')).join('\n')
 }

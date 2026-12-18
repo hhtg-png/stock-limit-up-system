@@ -619,7 +619,7 @@ for (const view of ['Dashboard', 'LimitUpList']) {
         { stock_code: '000004', first_limit_up_time: '09:25:00', seal_amount: null, is_one_word: false, continuous_limit_up_days: null }
       ]
       for (const [sort, before, after] of [
-        ['time', ['000001', '000004', '000003', '000002'], ['000004', '000001', '000003', '000002']],
+        ['time', ['000003', '000002', '000001', '000004'], ['000004', '000003', '000002', '000001']],
         ['seal_amount', ['000001', '000003', '000002', '000004'], ['000004', '000001', '000003', '000002']],
         ['continuous_days', ['000002', '000001', '000003', '000004'], ['000004', '000002', '000001', '000003']]
       ]) {
@@ -627,7 +627,7 @@ for (const view of ['Dashboard', 'LimitUpList']) {
         state.store.setRealtimeSnapshot('2026-10-26', rows)
         assert.deepEqual(state.tableData.value.map(row => row.stock_code), before, `${sort} should sort a fresh websocket snapshot`)
         assert.deepEqual(state.store.realtimeList.map(row => row.stock_code), ['000003', '000002', '000001', '000004'], 'presentation sorting must not mutate the shared store')
-        state.store.applyRealtimeDelta([{ stock_code: '000004', first_limit_up_time: '08:59:00', seal_amount: 200, continuous_limit_up_days: 4 }], [], '2026-10-26')
+        state.store.applyRealtimeDelta([{ stock_code: '000004', first_limit_up_time: '09:30:00', seal_amount: 200, continuous_limit_up_days: 4 }], [], '2026-10-26')
         assert.deepEqual(state.tableData.value.map(row => row.stock_code), after, `${sort} should sort changed websocket values`)
       }
     } finally { state.dispose() }
@@ -663,15 +663,15 @@ for (const view of ['Dashboard', 'LimitUpList']) {
       await state.mount()
       assert.equal(typeof state.setSortOrder, 'function')
       const rows = [
-        { stock_code: '000003', first_limit_up_time: '11:00:00', final_seal_time: '11:00:00', yesterday_final_seal_time: '11:00:00', seal_amount: 100, is_one_word: false, continuous_limit_up_days: 1, yesterday_open_change_pct: -1, today_open_change_pct: -1 },
+        { stock_code: '000003', open_count: 1, is_sealed: true, first_limit_up_time: '11:00:00', final_seal_time: '11:01:00', yesterday_final_seal_time: '11:00:00', seal_amount: 100, is_one_word: false, continuous_limit_up_days: 1, yesterday_open_change_pct: -1, today_open_change_pct: -1 },
         { stock_code: '000002', first_limit_up_time: null, final_seal_time: null, yesterday_final_seal_time: null, seal_amount: null, continuous_limit_up_days: null, yesterday_open_change_pct: null, today_open_change_pct: null },
         { stock_code: '000001', first_limit_up_time: '09:25:00', final_seal_time: '09:25:00', yesterday_final_seal_time: '09:25:00', seal_amount: 100, is_one_word: true, continuous_limit_up_days: 2, yesterday_open_change_pct: 0, today_open_change_pct: 0 },
-        { stock_code: '000004', first_limit_up_time: '09:25:00', final_seal_time: '09:25:00', yesterday_final_seal_time: '09:25:00', seal_amount: 0, continuous_limit_up_days: 0, yesterday_open_change_pct: 0, today_open_change_pct: 0 },
+        { stock_code: '000004', open_count: 2, first_reseal_time: '09:40:00', first_limit_up_time: '09:25:00', final_seal_time: '14:25:00', yesterday_final_seal_time: '09:25:00', seal_amount: 0, continuous_limit_up_days: 0, yesterday_open_change_pct: 0, today_open_change_pct: 0 },
         { stock_code: '000005', first_limit_up_time: '9:25:00', final_seal_time: '9:25:00', yesterday_final_seal_time: '9:25:00', seal_amount: Infinity, continuous_limit_up_days: Infinity, yesterday_open_change_pct: Infinity, today_open_change_pct: Infinity }
       ].map(row => ({ ...row, stock_name: row.stock_code, trade_date: '2026-10-26' }))
       const cases = [
-        ['time', ['000001', '000004', '000003', '000002', '000005'], ['000003', '000001', '000004', '000002', '000005'], ['000002', '000001', '000004', '000003', '000005'], ['000003', '000001', '000004', '000002', '000005']],
-        ['reseal_time', ['000001', '000004', '000003', '000002', '000005'], ['000003', '000001', '000004', '000002', '000005'], ['000002', '000001', '000004', '000003', '000005'], ['000003', '000001', '000004', '000002', '000005']],
+        ['time', ['000004','000003','000002','000001','000005'], ['000003','000004','000002','000001','000005'], ['000002','000004','000003','000001','000005'], ['000003','000004','000002','000001','000005']],
+        ['reseal_time', ['000004','000003','000002','000001','000005'], ['000003','000004','000002','000001','000005'], ['000002','000004','000003','000001','000005'], ['000003','000004','000002','000001','000005']],
         ['yesterday_final_seal_time', ['000001', '000004', '000003', '000002', '000005'], ['000003', '000001', '000004', '000002', '000005'], ['000002', '000001', '000004', '000003', '000005'], ['000003', '000001', '000004', '000002', '000005']],
         ['yesterday_open_change_pct', ['000003', '000001', '000004', '000002', '000005'], ['000001', '000004', '000003', '000002', '000005'], ['000002', '000003', '000001', '000004', '000005'], ['000001', '000004', '000003', '000002', '000005']],
         ['today_open_change_pct', ['000003', '000001', '000004', '000002', '000005'], ['000001', '000004', '000003', '000002', '000005'], ['000002', '000003', '000001', '000004', '000005'], ['000001', '000004', '000003', '000002', '000005']],
@@ -686,7 +686,7 @@ for (const view of ['Dashboard', 'LimitUpList']) {
           state.store.setRealtimeSnapshot('2026-10-26', rows)
           assert.deepEqual(state.tableData.value.map(row => row.stock_code), expected, `${sort} ${direction} snapshot`)
           assert.equal(state.apiSort.value.sortOrder, direction)
-          state.store.applyRealtimeDelta([{ stock_code: '000002', first_limit_up_time: '00:00:00', final_seal_time: '00:00:00', yesterday_final_seal_time: '00:00:00', seal_amount: -5, continuous_limit_up_days: -1, yesterday_open_change_pct: -2, today_open_change_pct: -2 }], [], '2026-10-26')
+          state.store.applyRealtimeDelta([{ stock_code: '000002', open_count: 1, is_sealed: true, first_limit_up_time: '09:25:00', final_seal_time: '09:31:00', yesterday_final_seal_time: '00:00:00', seal_amount: -5, continuous_limit_up_days: -1, yesterday_open_change_pct: -2, today_open_change_pct: -2 }], [], '2026-10-26')
           assert.deepEqual(state.tableData.value.map(row => row.stock_code), updated, `${sort} ${direction} delta`)
           assert.deepEqual(await state.exportedCodes(), updated, `${sort} ${direction} CSV`)
           assert.equal(state.requests.length, requestCount, 'websocket updates must not create HTTP queries')

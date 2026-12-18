@@ -166,7 +166,9 @@
             <span v-else>{{ getTodayBoardCount(row) === 1 ? '首板' : '—' }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="first_limit_up_time" label="首封时间" width="95" />
+        <el-table-column label="盘中首封" width="95">
+          <template #default="{ row }">{{ monitorSealTime(row) || '—' }}</template>
+        </el-table-column>
         <el-table-column label="状态" width="80" align="center">
           <template #default="{ row }">
             <el-tag :type="getLimitUpStatus(row) === '炸板' ? 'warning' : 'info'" size="small">
@@ -183,9 +185,12 @@
             <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column label="回封时间" width="90" align="center">
+        <el-table-column label="首次回封" width="95" align="center">
+          <template #default="{ row }">{{ firstReseal(row) || (row.open_count > 1 ? '未记录' : '—') }}</template>
+        </el-table-column>
+        <el-table-column label="终封时间" width="95" align="center">
           <template #default="{ row }">
-            <span v-if="row.final_seal_time">{{ row.final_seal_time }}</span>
+            <span v-if="row.is_sealed && row.final_seal_time">{{ monitorSealTime(row, true) }}</span>
             <span v-else>-</span>
           </template>
         </el-table-column>
@@ -269,7 +274,7 @@ import { useTradingCalendar } from '@/composables/useTradingCalendar'
 import { useLimitUpStore } from '@/stores/limit-up'
 import type { LimitUpRealtime } from '@/types/limit-up'
 import MobileLimitUpCards from '@/components/stock/MobileLimitUpCards.vue'
-import { buildLimitUpCsv, formatLimitUpContextTime, formatOpeningChangePct, getLimitUpStatus, getTodayBoardCount, sortByYesterdayFinalSealTime, sortByOpeningChangePct, sortByLimitUpField } from '@/utils/limitUpContext'
+import { firstReseal, monitorSealTime, buildLimitUpCsv, formatLimitUpContextTime, formatOpeningChangePct, getLimitUpStatus, getTodayBoardCount, sortByYesterdayFinalSealTime, sortByOpeningChangePct, sortByLimitUpField } from '@/utils/limitUpContext'
 
 const router = useRouter()
 const limitUpStore = useLimitUpStore()

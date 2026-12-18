@@ -7,6 +7,7 @@ export interface LimitUpRecord {
   context_date?: string | null
   previous_trade_date?: string | null
   first_limit_up_time?: string
+  first_reseal_time?: string | null
   final_seal_time?: string
   yesterday_first_limit_up_time?: string | null
   yesterday_final_seal_time?: string | null

@@ -90,9 +90,9 @@ test('CSV exports the same context values including zero and missing data', () =
     }
   ])
   assert.equal(csv, [
-    '代码,名称,行情日期,昨日日期,连板,首封时间,昨日首封,昨日终封,昨日竞价,今日竞价,当前涨幅,状态,封单(万),成交额(亿),实际流通值(亿),涨停原因',
-    '000001,示例股份,2026-10-23,2026-10-22,2,09:32:00,09:30:01,14:56:00,-1.08%,+3.25%,+5.28%,封板,1200,2.00,3.00,"原因,说明"',
-    '000002,另一股份,2026-10-23,2026-10-22,1,,—,—,0.00%,—,0.00%,炸板,,-,-,'
+    '代码,名称,行情日期,昨日日期,连板,首封时间,昨日首封,昨日终封,昨日竞价,今日竞价,当前涨幅,状态,封单(万),成交额(亿),实际流通值(亿),涨停原因,首次回封,终封时间',
+    '000001,示例股份,2026-10-23,2026-10-22,2,09:32:00,09:30:01,14:56:00,-1.08%,+3.25%,+5.28%,封板,1200,2.00,3.00,"原因,说明",,',
+    '000002,另一股份,2026-10-23,2026-10-22,1,,—,—,0.00%,—,0.00%,炸板,,-,-,,,'
   ].join('\n'))
 })
 
@@ -166,8 +166,8 @@ for (const view of ['Dashboard', 'LimitUpList']) test(`${view} downloads context
     assert.equal(clicked, true)
     assert.equal(anchor.download, `涨停列表_${expectedDate}.csv`)
     assert.equal(await downloadBlob.text(), [
-      '代码,名称,行情日期,昨日日期,连板,首封时间,昨日首封,昨日终封,昨日竞价,今日竞价,当前涨幅,状态,封单(万),成交额(亿),实际流通值(亿),涨停原因',
-      '000001,示例股份,2026-10-23,2026-10-22,1,09:32:00,09:30:01,14:56:00,0.00%,+3.25%,—,封板,,-,-,'
+      '代码,名称,行情日期,昨日日期,连板,首封时间,昨日首封,昨日终封,昨日竞价,今日竞价,当前涨幅,状态,封单(万),成交额(亿),实际流通值(亿),涨停原因,首次回封,终封时间',
+      '000001,示例股份,2026-10-23,2026-10-22,1,09:32:00,09:30:01,14:56:00,0.00%,+3.25%,—,封板,,-,-,,,'
     ].join('\n'))
     assert.deepEqual(revoked, ['blob:context-csv'])
   }
@@ -286,4 +286,14 @@ test('a new trading session never inherits the previous session context', () => 
   store.applyRealtimeDelta([nextRow], [], '2026-10-26')
   assert.equal(store.tradeDate, '2026-10-26')
   assert.deepEqual({ ...store.realtimeList[0] }, nextRow)
+})
+
+test('opening auction and final seal do not stand in for the first reseal', () => {
+  const row = { first_limit_up_time: '09:25:01', final_seal_time: '10:26:04', is_sealed: true, open_count: 2 }
+  assert.equal(helper.monitorSealTime(row), '竞价封板')
+  assert.equal(helper.firstReseal(row), '')
+  assert.equal(helper.firstReseal({ ...row, open_count: 1 }), '10:26:04')
+  assert.equal(helper.firstReseal({ ...row, first_reseal_time: '09:30:48' }), '09:30:48')
+  assert.equal(helper.firstReseal({ ...row, open_count: 0 }), '')
+  assert.equal(helper.firstReseal({ ...row, open_count: 1, final_seal_time: '09:25:01' }), '')
 })

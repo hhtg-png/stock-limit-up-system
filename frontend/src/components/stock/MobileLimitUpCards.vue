@@ -34,12 +34,16 @@
 
       <div class="mobile-stock-metrics">
         <div>
-          <span>首封</span>
-          <strong>{{ item.first_limit_up_time || '-' }}</strong>
+          <span>盘中首封</span>
+          <strong>{{ monitorSealTime(item) || '—' }}</strong>
         </div>
         <div>
-          <span>回封</span>
-          <strong>{{ item.final_seal_time || '-' }}</strong>
+          <span>首次回封</span>
+          <strong>{{ firstReseal(item) || (item.open_count > 1 ? '未记录' : '—') }}</strong>
+        </div>
+        <div>
+          <span>终封</span>
+          <strong>{{ monitorSealTime(item, true) || '—' }}</strong>
         </div>
         <div>
           <span>封单</span>
@@ -83,7 +87,7 @@
 
 <script setup lang="ts">
 import type { LimitUpRealtime } from '@/types/limit-up'
-import { formatLimitUpContextTime, formatOpeningChangePct, getLimitUpStatus } from '@/utils/limitUpContext'
+import { firstReseal, monitorSealTime, formatLimitUpContextTime, formatOpeningChangePct, getLimitUpStatus } from '@/utils/limitUpContext'
 
 defineProps<{
   items: LimitUpRealtime[]

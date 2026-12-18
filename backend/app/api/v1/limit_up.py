@@ -258,6 +258,10 @@ def _filter_and_sort_limit_up_list(
             filtered_list.append(item)
         limit_up_list = filtered_list
 
+    from app.services.first_reseal import read_reseals
+    for item in limit_up_list:
+        if item.open_count and item.open_count > 0:
+            item.first_reseal_time = read_reseals(item.trade_date).get(item.stock_code)
     reverse = _sort_desc(sort_by, sort_order)
     if sort_by == "time":
         limit_up_list.sort(key=lambda item: _first_limit_up_sort_key(item, reverse))
