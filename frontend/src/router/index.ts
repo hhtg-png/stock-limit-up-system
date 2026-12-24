@@ -40,6 +40,12 @@ const router = createRouter({
       meta: { title: '每日资讯' }
     },
     {
+      path: '/live-review',
+      name: 'LiveReview',
+      component: () => import('@/views/LiveReview.vue'),
+      meta: { title: '直播复盘' }
+    },
+    {
       path: '/limit-up-classification',
       name: 'LimitUpClassification',
       component: () => import('@/views/LimitUpClassification.vue'),

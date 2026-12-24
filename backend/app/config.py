@@ -116,6 +116,9 @@ class Settings(BaseSettings):
     WEB_RESEARCH_ENABLED: bool = False
     WEB_RESEARCH_ALLOWLIST: str = ""
     
+    # 直播复盘推送配置
+    LIVE_REVIEW_PUSH_TOKEN: Optional[str] = None
+
     # 日志配置
     LOG_LEVEL: str = "INFO"
     LOG_FILE: str = "./logs/app.log"

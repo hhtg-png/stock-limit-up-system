@@ -33,6 +33,10 @@
               <el-icon><Document /></el-icon>
               <span>每日资讯</span>
             </el-menu-item>
+            <el-menu-item index="/live-review">
+              <el-icon><VideoCamera /></el-icon>
+              <span>直播复盘</span>
+            </el-menu-item>
             <el-menu-item index="/limit-up-classification">
               <el-icon><Grid /></el-icon>
               <span>涨停分类</span>
@@ -151,7 +155,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   DataBoard, PieChart, Setting,
-  Fold, Expand, Bell, TrendCharts, Calendar, Document, Grid, Collection, MoreFilled
+  Fold, Expand, Bell, TrendCharts, Calendar, Document, Grid, Collection, MoreFilled, VideoCamera
 } from '@element-plus/icons-vue'
 import zhCn from 'element-plus/dist/locale/zh-cn.mjs'
 import AlertPanel from '@/components/alert/AlertPanel.vue'
@@ -179,6 +183,7 @@ const mobileNavItems = [
   { path: '/statistics', label: '报表', icon: PieChart },
   { path: '/daily-analysis', label: '分析', icon: Calendar },
   { path: '/daily-info', label: '资讯', icon: Document },
+  { path: '/live-review', label: '复盘', icon: VideoCamera },
   { path: '/limit-up-classification', label: '分类', icon: Grid },
   { path: '/dynamic-groups', label: '动态板块', icon: Collection },
   { path: '/jiege-mode', label: '交易', icon: TrendCharts },
