@@ -71,3 +71,21 @@ export interface HotRankSummaryResponse {
   stocks: HotRankStockItem[]
   concepts: HotRankConceptItem[]
 }
+
+export interface MarketBreadthBucket {
+  key: string
+  label: string
+  count: number
+  tone: 'up' | 'flat' | 'down'
+}
+
+export interface MarketBreadthResponse {
+  available: boolean
+  trade_date: string
+  total_count: number
+  up_count: number
+  flat_count: number
+  down_count: number
+  up_ratio: number
+  buckets: MarketBreadthBucket[]
+}

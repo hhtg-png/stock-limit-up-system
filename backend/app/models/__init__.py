@@ -50,6 +50,7 @@ from .trading_playbook import (  # noqa: F401
     TradingPlaybookSettings,
     TradingRuleSource,
 )
+from .watchlist import WatchlistItem  # noqa: F401
 
 __all__ = [
     "DynamicGroupStockHistoryRevision", "DynamicGroupStockHistoryCache",
@@ -93,4 +94,5 @@ __all__ = [
     "TradingPlaybookSettings",
     "TradingRuleSource",
     "UserConfig",
+    "WatchlistItem",
 ]

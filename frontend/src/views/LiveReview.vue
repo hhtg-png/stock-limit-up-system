@@ -175,10 +175,28 @@
                 <div class="card-title">🎯 重点个股点评 ({{ activeItem.stocks.length }})</div>
               </template>
               <el-table :data="activeItem.stocks" size="small" stripe>
-                <el-table-column prop="name" label="个股" width="140">
+                <el-table-column prop="name" label="个股" width="180">
                   <template #default="{ row }">
-                    <span class="stock-name">{{ row.name }}</span>
-                    <span v-if="row.code" class="stock-code">{{ row.code }}</span>
+                    <div class="stock-link-cell">
+                      <el-icon
+                        v-if="row.code && /^\d{6}$/.test(row.code)"
+                        class="star-btn"
+                        :class="{ starred: watchlistStore.has(row.code) }"
+                        @click.stop="toggleStar(row.code, row.name)"
+                      >
+                        <StarFilled v-if="watchlistStore.has(row.code)" />
+                        <Star v-else />
+                      </el-icon>
+                      <a
+                        v-if="row.code && /^\d{6}$/.test(row.code)"
+                        class="stock-name stock-link"
+                        @click="goStock(row.code)"
+                      >
+                        {{ row.name }}
+                      </a>
+                      <span v-else class="stock-name">{{ row.name }}</span>
+                      <span v-if="row.code" class="stock-code">{{ row.code }}</span>
+                    </div>
                   </template>
                 </el-table-column>
                 <el-table-column prop="attitude" label="态度" width="90">
@@ -229,11 +247,16 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { CopyDocument, Refresh, Search } from '@element-plus/icons-vue'
+import { CopyDocument, Refresh, Search, Star, StarFilled } from '@element-plus/icons-vue'
 import dayjs from 'dayjs'
 import { getLiveReviewAnchors, getLiveReviewList } from '@/api/live-reviews'
+import { useWatchlistStore } from '@/stores/watchlist'
 import type { LiveReviewAnchorStat, LiveReviewItem } from '@/types/live-review'
+
+const router = useRouter()
+const watchlistStore = useWatchlistStore()
 
 const loading = ref(false)
 const anchorOptions = ref<LiveReviewAnchorStat[]>([])
@@ -319,6 +342,19 @@ const selectItem = (item: LiveReviewItem) => {
   activeItem.value = item
 }
 
+const goStock = (code: string) => {
+  router.push(`/stock/${code}`)
+}
+
+const toggleStar = async (code: string, name: string) => {
+  try {
+    const added = await watchlistStore.toggle(code, name, 'live-review')
+    ElMessage.success(added ? `已收藏 ${name}` : `已取消收藏 ${name}`)
+  } catch {
+    ElMessage.error('更新自选失败')
+  }
+}
+
 const copyMarkdown = async () => {
   if (!activeItem.value) return
   const text = activeItem.value.raw_markdown || buildFallbackMarkdown(activeItem.value)
@@ -331,6 +367,7 @@ const copyMarkdown = async () => {
 }
 
 onMounted(() => {
+  watchlistStore.ensureLoaded()
   refreshAll()
 })
 </script>
@@ -605,6 +642,32 @@ onMounted(() => {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
+  }
+}
+
+.stock-link-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+
+  .star-btn {
+    font-size: 14px;
+    color: #cbd5e1;
+    cursor: pointer;
+
+    &.starred,
+    &:hover {
+      color: #f59e0b;
+    }
+  }
+
+  .stock-link {
+    color: #1677ff;
+    cursor: pointer;
+
+    &:hover {
+      text-decoration: underline;
+    }
   }
 }
 

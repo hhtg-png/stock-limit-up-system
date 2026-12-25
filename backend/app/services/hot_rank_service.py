@@ -325,7 +325,7 @@ class HotRankService:
         quote_codes = list(dict.fromkeys([c for c in em_all_codes if len(c) == 6]))
         if quote_codes:
             try:
-                quotes = await tencent_api.get_quotes(quote_codes)
+                quotes = await tencent_api.get_quotes_batch(quote_codes)
                 for item in source_rows.get("eastmoney") or []:
                     code = _normalize_code(item.get("code"))
                     q = quotes.get(code)

@@ -52,6 +52,12 @@ const router = createRouter({
       meta: { title: '人气热榜' }
     },
     {
+      path: '/watchlist',
+      name: 'Watchlist',
+      component: () => import('@/views/Watchlist.vue'),
+      meta: { title: '自选观察池' }
+    },
+    {
       path: '/limit-up-classification',
       name: 'LimitUpClassification',
       component: () => import('@/views/LimitUpClassification.vue'),

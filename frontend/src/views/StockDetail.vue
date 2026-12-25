@@ -27,9 +27,21 @@
         <div class="summary-item"><span>换手</span><strong>{{ formatTurnoverRate(stockInfo.turnover_rate) }}</strong></div>
       </div>
 
-      <el-button :icon="Star" @click="toggleWatch">
-        {{ isWatched ? '取消关注' : '加入自选' }}
+      <el-button :type="isWatched ? 'warning' : 'default'" :icon="Star" @click="toggleWatch">
+        {{ isWatched ? '已加自选' : '加入自选' }}
       </el-button>
+    </section>
+
+    <section v-if="hotRankInfo || liveMentions.length > 0" class="stock-cross-signals">
+      <div v-if="hotRankInfo" class="signal-chip" @click="router.push('/hot-rank')">
+        <el-tag type="danger" size="small" effect="dark">人气热榜 #{{ hotRankInfo.rank }}</el-tag>
+        <span>热度 {{ hotRankInfo.heat_score.toFixed(1) }} · {{ hotRankInfo.board_count }}/4 榜覆盖</span>
+        <span v-if="hotRankInfo.consensus_score != null">· 共识度 {{ hotRankInfo.consensus_score }}</span>
+      </div>
+      <div v-if="liveMentions.length > 0" class="signal-chip" @click="router.push('/live-review')">
+        <el-tag type="primary" size="small" effect="dark">直播复盘提及 {{ liveMentions.length }} 次</el-tag>
+        <span>最近：{{ liveMentions[0].live_date }} {{ liveMentions[0].anchor_name }} · {{ liveMentions[0].title }}</span>
+      </div>
     </section>
 
     <nav class="mobile-detail-anchors" aria-label="个股详情移动端分区">
@@ -173,15 +185,20 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Minus, Plus, Refresh, Star } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import * as echarts from 'echarts'
 import { getLimitUpDetail } from '@/api/limit-up'
 import { getOrderBook, getBigOrders, getTimeline, getKline, getCompareSeries, searchStocks } from '@/api/market'
+import { getHotRankSummary } from '@/api/hot-rank'
+import { getLiveReviewList } from '@/api/live-reviews'
 import { useConfigStore } from '@/stores/config'
+import { useWatchlistStore } from '@/stores/watchlist'
 import type { LimitUpDetail, LimitUpStatusChange } from '@/types/limit-up'
 import type { OrderBook, BigOrder, KlinePeriod, KlinePoint, CompareSeries, ComparePoint, StockSearchItem } from '@/types/market'
+import type { HotRankStockItem } from '@/types/hot-rank'
+import type { LiveReviewItem } from '@/types/live-review'
 
 const route = useRoute()
 const configStore = useConfigStore()
@@ -285,8 +302,13 @@ const chartHeight = computed(() => {
 })
 
 // 是否已关注
-const isWatched = computed(() => 
-  configStore.config.watch_list.includes(stockCode.value)
+const router = useRouter()
+const watchlistStore = useWatchlistStore()
+const hotRankInfo = ref<HotRankStockItem | null>(null)
+const liveMentions = ref<LiveReviewItem[]>([])
+
+const isWatched = computed(() =>
+  watchlistStore.has(stockCode.value) || configStore.config.watch_list.includes(stockCode.value)
 )
 
 function isKlinePeriod(period: KlinePeriod): period is 'day' | 'week' | 'month' {
@@ -1122,13 +1144,47 @@ function zoomChart(delta: number) {
 }
 
 // 切换关注
-function toggleWatch() {
+async function toggleWatch() {
   if (isWatched.value) {
     configStore.removeFromWatchList(stockCode.value)
+    try {
+      if (watchlistStore.has(stockCode.value)) {
+        await watchlistStore.remove(stockCode.value)
+      }
+    } catch {
+      // ignore
+    }
     ElMessage.success('已取消关注')
   } else {
     configStore.addToWatchList(stockCode.value)
+    try {
+      await watchlistStore.upsert({
+        stock_code: stockCode.value,
+        stock_name: stockInfo.value.stock_name || stockCode.value,
+        group_name: '明日核心',
+        source_page: 'stock-detail'
+      })
+    } catch {
+      // ignore
+    }
     ElMessage.success('已加入自选')
+  }
+}
+
+async function loadCrossSignals() {
+  void watchlistStore.ensureLoaded()
+  getHotRankSummary(false)
+    .then(res => {
+      hotRankInfo.value = (res.stocks || []).find(s => s.code === stockCode.value) || null
+    })
+    .catch(() => {})
+  const kw = stockInfo.value.stock_name || stockCode.value
+  if (kw) {
+    getLiveReviewList({ keyword: kw, limit: 5 })
+      .then(res => {
+        liveMentions.value = res.items || []
+      })
+      .catch(() => {})
   }
 }
 
@@ -1150,7 +1206,9 @@ function formatTime(time: string) {
 onMounted(() => {
   nextTick(() => {
     initChart()
-    fetchData()
+    fetchData().finally(() => {
+      void loadCrossSignals()
+    })
   })
   
   // 定时刷新
@@ -1639,6 +1697,32 @@ watch(stockCode, async () => {
   .panel-header {
     align-items: flex-start;
     flex-direction: column;
+  }
+}
+
+.stock-cross-signals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+
+  .signal-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+    font-size: 12.5px;
+    color: #374151;
+    cursor: pointer;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+
+    &:hover {
+      border-color: #93c5fd;
+      box-shadow: 0 2px 8px rgba(22, 119, 255, 0.08);
+    }
   }
 }
 </style>

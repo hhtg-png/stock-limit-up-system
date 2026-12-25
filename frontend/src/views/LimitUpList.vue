@@ -65,6 +65,44 @@
         </div>
       </el-popover>
 
+      <el-popover placement="bottom" :width="330" trigger="hover">
+        <template #reference>
+          <div class="kpi-tile is-interactive">
+            <div class="kpi-tile-label">全市场涨跌</div>
+            <div class="kpi-tile-value">
+              <template v-if="marketBreadth?.available">
+                <span class="is-up">{{ marketBreadth.up_count }}</span>
+                <span class="kpi-sep">/</span>
+                <span class="is-down">{{ marketBreadth.down_count }}</span>
+              </template>
+              <span v-else class="muted">加载中</span>
+            </div>
+            <div class="kpi-tile-sub">
+              {{ marketBreadth?.available ? `上涨占比 ${marketBreadth.up_ratio}% · 悬停看分布` : '悬停看9档分布' }}
+            </div>
+          </div>
+        </template>
+        <div class="popover-panel">
+          <div class="popover-title">
+            全市场涨跌分布（共 {{ marketBreadth?.total_count || 0 }} 只 · 平盘 {{ marketBreadth?.flat_count || 0 }}）
+          </div>
+          <div v-if="!marketBreadth?.available" class="popover-empty">全市场实时快照暂未就绪</div>
+          <div v-else class="sector-bars">
+            <div v-for="b in marketBreadth.buckets" :key="b.key" class="sector-bar-row">
+              <span class="sector-bar-name">{{ b.label }}</span>
+              <div class="sector-bar-track">
+                <div
+                  class="sector-bar-fill"
+                  :class="`tone-${b.tone}`"
+                  :style="{ width: `${breadthBarPct(b.count)}%` }"
+                />
+              </div>
+              <span class="sector-bar-cnt">{{ b.count }}</span>
+            </div>
+          </div>
+        </div>
+      </el-popover>
+
       <div
         class="kpi-tile is-interactive"
         :class="{ 'is-active': filters.onlyOneWord }"
@@ -287,10 +325,27 @@
         :header-cell-style="{ background: '#fafafa', fontWeight: 500 }"
       >
         <el-table-column prop="stock_code" label="代码" width="95" fixed />
-        <el-table-column prop="stock_name" label="名称" width="115" fixed>
+        <el-table-column prop="stock_name" label="名称" width="165" fixed>
           <template #default="{ row }">
             <div class="name-badge-cell">
+              <el-icon
+                class="star-btn"
+                :class="{ starred: watchlistStore.has(row.stock_code) }"
+                @click.stop="toggleStar(row.stock_code, row.stock_name)"
+              >
+                <StarFilled v-if="watchlistStore.has(row.stock_code)" />
+                <Star v-else />
+              </el-icon>
               <span>{{ row.stock_name }}</span>
+              <el-tag
+                v-if="hotBadge(row.stock_code)"
+                size="small"
+                :type="hotBadge(row.stock_code)!.type"
+                effect="light"
+                class="break-mini-tag"
+              >
+                {{ hotBadge(row.stock_code)!.label }}
+              </el-tag>
               <el-tag
                 v-if="row.open_count > 0"
                 size="small"
@@ -424,17 +479,23 @@
 import { computed, ref, reactive, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { ArrowLeft, ArrowRight } from '@element-plus/icons-vue'
+import { ArrowLeft, ArrowRight, Star, StarFilled } from '@element-plus/icons-vue'
 import { getRealtimeLimitUp, getLimitUpDates } from '@/api/limit-up'
+import { getHotRankSummary, getMarketBreadth } from '@/api/hot-rank'
 import { getChinaDateString } from '@/utils/chinaDate'
 import { useTradingCalendar } from '@/composables/useTradingCalendar'
 import { useLimitUpStore } from '@/stores/limit-up'
+import { useWatchlistStore } from '@/stores/watchlist'
 import type { LimitUpRealtime } from '@/types/limit-up'
+import type { MarketBreadthResponse } from '@/types/hot-rank'
 import MobileLimitUpCards from '@/components/stock/MobileLimitUpCards.vue'
 import { firstReseal, monitorSealTime, buildLimitUpCsv, formatLimitUpContextTime, formatOpeningChangePct, getLimitUpStatus, getTodayBoardCount, sortByYesterdayFinalSealTime, sortByOpeningChangePct, sortByLimitUpField } from '@/utils/limitUpContext'
 
 const router = useRouter()
 const limitUpStore = useLimitUpStore()
+const watchlistStore = useWatchlistStore()
+const marketBreadth = ref<MarketBreadthResponse | null>(null)
+const hotRankMap = ref<Record<string, { rank: number; board_count: number }>>({})
 
 const loading = ref(false)
 const refreshing = ref(false)
@@ -850,6 +911,46 @@ function isResealedLater(row: LimitUpRealtime): boolean {
   return Boolean(first && final && first !== final)
 }
 
+function breadthBarPct(count: number): number {
+  const maxVal = Math.max(...(marketBreadth.value?.buckets.map(b => b.count) || [1]), 1)
+  return count > 0 ? Math.max(6, Math.round((count / maxVal) * 100)) : 0
+}
+
+function hotBadge(code: string): { label: string; type: 'danger' | 'warning' } | null {
+  const info = hotRankMap.value[code]
+  if (!info) return null
+  if (info.board_count >= 3) return { label: `${info.board_count}榜`, type: 'danger' }
+  if (info.rank <= 30) return { label: `热#${info.rank}`, type: 'warning' }
+  return null
+}
+
+async function toggleStar(code: string, name: string) {
+  try {
+    const added = await watchlistStore.toggle(code, name, 'limit-up')
+    ElMessage.success(added ? `已收藏 ${name}` : `已取消收藏 ${name}`)
+  } catch {
+    ElMessage.error('更新自选失败')
+  }
+}
+
+async function loadSupplementalSignals() {
+  void watchlistStore.ensureLoaded()
+  getHotRankSummary(false)
+    .then(res => {
+      const next: Record<string, { rank: number; board_count: number }> = {}
+      ;(res.stocks || []).forEach(s => {
+        next[s.code] = { rank: s.rank, board_count: s.board_count }
+      })
+      hotRankMap.value = next
+    })
+    .catch(() => {})
+  getMarketBreadth()
+    .then(res => {
+      marketBreadth.value = res
+    })
+    .catch(() => {})
+}
+
 async function refreshData() {
   try {
     refreshing.value = true
@@ -924,6 +1025,7 @@ function refreshVisibleData() {
 onMounted(() => {
   loadNavigationDates()
   updateRealtimeMode()
+  void loadSupplementalSignals()
 })
 
 
@@ -1234,7 +1336,7 @@ onUnmounted(() => {
 
 .monitor-kpi-strip {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 12px;
 
@@ -1297,6 +1399,17 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+
+  .star-btn {
+    font-size: 14px;
+    color: #cbd5e1;
+    cursor: pointer;
+
+    &.starred,
+    &:hover {
+      color: #f59e0b;
+    }
+  }
 
   .break-mini-tag {
     padding: 0 4px;
@@ -1437,6 +1550,18 @@ onUnmounted(() => {
       height: 100%;
       border-radius: 4px;
       background: linear-gradient(90deg, #60a5fa, #ef4444);
+
+      &.tone-up {
+        background: #ef4444;
+      }
+
+      &.tone-flat {
+        background: #9ca3af;
+      }
+
+      &.tone-down {
+        background: #10b981;
+      }
     }
 
     .sector-bar-cnt {

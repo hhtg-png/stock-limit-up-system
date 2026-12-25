@@ -1,7 +1,7 @@
 # API v1 package
 from fastapi import APIRouter
 
-from app.api.v1 import config, daily_analysis, dynamic_groups, hot_rank, intelligence, limit_up, live_reviews, market, review, statistics, tdx_plugins, trading_playbook, tts, websocket
+from app.api.v1 import config, daily_analysis, dynamic_groups, hot_rank, intelligence, limit_up, live_reviews, market, review, statistics, tdx_plugins, trading_playbook, tts, watchlist, websocket
 
 api_router = APIRouter()
 api_router.include_router(dynamic_groups.router, prefix="/dynamic-groups", tags=["动态板块"])
@@ -13,6 +13,7 @@ api_router.include_router(daily_analysis.router, prefix="/statistics/daily-analy
 api_router.include_router(intelligence.router, prefix="/intelligence", tags=["知识智能"])
 api_router.include_router(live_reviews.router, prefix="/live-reviews", tags=["直播复盘"])
 api_router.include_router(hot_rank.router, prefix="/hot-rank", tags=["人气热榜"])
+api_router.include_router(watchlist.router, prefix="/watchlist", tags=["自选观察池"])
 api_router.include_router(market.router, prefix="/market", tags=["行情"])
 api_router.include_router(config.router, prefix="/config", tags=["配置"])
 api_router.include_router(tdx_plugins.router, prefix="/tdx-plugins", tags=["通达信插件"])

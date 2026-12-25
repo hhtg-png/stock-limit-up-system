@@ -177,9 +177,17 @@
 
           <el-table-column prop="rank" label="#" width="52" sortable />
 
-          <el-table-column label="代码 / 名称" min-width="165" sortable :sort-by="'code'">
+          <el-table-column label="代码 / 名称" min-width="185" sortable :sort-by="'code'">
             <template #default="{ row }">
               <div class="stock-cell">
+                <el-icon
+                  class="star-btn"
+                  :class="{ starred: watchlistStore.has(row.code) }"
+                  @click.stop="toggleStar(row.code, row.name)"
+                >
+                  <StarFilled v-if="watchlistStore.has(row.code)" />
+                  <Star v-else />
+                </el-icon>
                 <a class="stock-code-link" @click.stop="goStockDetail(row.code)">{{ row.code }}</a>
                 <span class="stock-name">{{ row.name }}</span>
                 <el-tag v-if="row.is_limit_up" size="small" type="danger" effect="dark" class="mini-badge">涨停</el-tag>
@@ -390,8 +398,9 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Download, Refresh, Search } from '@element-plus/icons-vue'
+import { Download, Refresh, Search, Star, StarFilled } from '@element-plus/icons-vue'
 import { getHotRankSummary } from '@/api/hot-rank'
+import { useWatchlistStore } from '@/stores/watchlist'
 import type {
   HotRankConceptItem,
   HotRankKpi,
@@ -402,6 +411,7 @@ import type {
 } from '@/types/hot-rank'
 
 const router = useRouter()
+const watchlistStore = useWatchlistStore()
 
 const loading = ref(false)
 const generatedAt = ref('')
@@ -565,6 +575,15 @@ const goStockDetail = (code: string) => {
   router.push(`/stock/${code}`)
 }
 
+const toggleStar = async (code: string, name: string) => {
+  try {
+    const added = await watchlistStore.toggle(code, name, 'hot-rank')
+    ElMessage.success(added ? `已收藏 ${name}` : `已取消收藏 ${name}`)
+  } catch {
+    ElMessage.error('更新自选失败')
+  }
+}
+
 const exportCsv = () => {
   const header = ['综合排名', '代码', '名称', '热度分', '上榜数', '最佳名次', '平均名次', '共识度', '涨跌幅(%)', '概念']
   const rows = displayedStocks.value.map(s => [
@@ -616,6 +635,7 @@ const toggleAutoRefresh = () => {
 }
 
 onMounted(() => {
+  watchlistStore.ensureLoaded()
   loadData(false)
   timer = window.setInterval(() => {
     if (!autoRefresh.value || document.visibilityState !== 'visible') return
@@ -750,6 +770,20 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
+
+  .star-btn {
+    font-size: 15px;
+    color: #cbd5e1;
+    cursor: pointer;
+
+    &.starred {
+      color: #f59e0b;
+    }
+
+    &:hover {
+      color: #f59e0b;
+    }
+  }
 
   .stock-code-link {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
