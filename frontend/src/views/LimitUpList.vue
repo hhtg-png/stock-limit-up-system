@@ -1,5 +1,129 @@
 <template>
   <div class="limit-up-list">
+    <!-- 顶部盘中情绪 KPI 概览条（含悬停梯队与板块分布浮层） -->
+    <div v-if="kpiStats.total > 0" class="monitor-kpi-strip">
+      <div class="kpi-tile">
+        <div class="kpi-tile-label">封板 / 炸板</div>
+        <div class="kpi-tile-value">
+          <span class="is-up">{{ kpiStats.sealedCount }}</span>
+          <span class="kpi-sep"> / </span>
+          <span class="is-down">{{ kpiStats.openedCount }}</span>
+        </div>
+        <div class="kpi-tile-sub">总计 {{ kpiStats.total }} 只触板</div>
+      </div>
+
+      <div class="kpi-tile">
+        <div class="kpi-tile-label">封板率</div>
+        <div class="kpi-tile-value" :class="sealRateClass">
+          {{ kpiStats.sealRateText }}
+        </div>
+        <div class="kpi-tile-sub">{{ kpiStats.sealedCount }} 封 / {{ kpiStats.openedCount }} 炸</div>
+      </div>
+
+      <el-popover placement="bottom-start" :width="340" trigger="hover">
+        <template #reference>
+          <div class="kpi-tile is-interactive">
+            <div class="kpi-tile-label">连板家数 / 最高</div>
+            <div class="kpi-tile-value">
+              <span class="is-up">{{ kpiStats.continuousCount }}只</span>
+              <span class="kpi-sep"> / </span>
+              <span>{{ kpiStats.maxBoard }}板</span>
+            </div>
+            <div class="kpi-tile-sub">首板 {{ kpiStats.firstBoardCount }} 只 · 悬停看梯队</div>
+          </div>
+        </template>
+        <div class="popover-panel">
+          <div class="popover-title">连板梯队（按封单排序）</div>
+          <div v-if="ladderGroups.length === 0" class="popover-empty">当前无 2 板及以上连板股</div>
+          <div v-else class="ladder-list">
+            <div v-for="group in ladderGroups" :key="group.boards" class="ladder-group">
+              <div class="ladder-head">
+                <el-tag size="small" type="danger" effect="dark">{{ group.boards }}板</el-tag>
+                <span class="ladder-cnt">{{ group.items.length }} 只</span>
+              </div>
+              <div class="ladder-items">
+                <div
+                  v-for="st in group.items"
+                  :key="st.stock_code"
+                  class="ladder-stock"
+                  @click="handleRowClick(st)"
+                >
+                  <span class="ladder-name">
+                    {{ st.stock_name }}
+                    <el-tag v-if="st.is_one_word" size="small" type="danger" effect="plain">一字</el-tag>
+                  </span>
+                  <span class="ladder-meta">
+                    {{ monitorSealTime(st) || '—' }} · {{ formatSealInYi(st.seal_amount) }}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="popover-footer">
+            一字连板 {{ kpiStats.oneWordContinuousCount }} 只 · 首板 {{ kpiStats.firstBoardCount }} 只
+          </div>
+        </div>
+      </el-popover>
+
+      <div
+        class="kpi-tile is-interactive"
+        :class="{ 'is-active': filters.onlyOneWord }"
+        @click="toggleOnlyOneWord"
+      >
+        <div class="kpi-tile-label">一字板</div>
+        <div class="kpi-tile-value is-up">{{ kpiStats.oneWordCount }}只</div>
+        <div class="kpi-tile-sub">{{ filters.onlyOneWord ? '已筛选仅看一字板' : '点击筛选一字板' }}</div>
+      </div>
+
+      <div class="kpi-tile">
+        <div class="kpi-tile-label">封单总额</div>
+        <div class="kpi-tile-value">{{ kpiStats.totalSealYi }}亿</div>
+        <div class="kpi-tile-sub">当前封板买一封单合计</div>
+      </div>
+
+      <el-popover placement="bottom-end" :width="340" trigger="hover">
+        <template #reference>
+          <div class="kpi-tile is-interactive">
+            <div class="kpi-tile-label">题材涨停分布</div>
+            <div class="kpi-tile-value kpi-sector-top">
+              {{ topSectorSummary }}
+            </div>
+            <div class="kpi-tile-sub">{{ sectorDistribution.length }} 个题材 · 悬停看全部</div>
+          </div>
+        </template>
+        <div class="popover-panel">
+          <div class="popover-title">题材涨停家数（点击快速筛选）</div>
+          <div class="sector-bars">
+            <div
+              v-for="sec in sectorDistribution.slice(0, 12)"
+              :key="sec.name"
+              class="sector-bar-row"
+              @click="selectSectorFromPopover(sec.name)"
+            >
+              <span class="sector-bar-name">{{ sec.name }}</span>
+              <div class="sector-bar-track">
+                <div class="sector-bar-fill" :style="{ width: `${sec.pct}%` }" />
+              </div>
+              <span class="sector-bar-cnt">{{ sec.count }}</span>
+            </div>
+          </div>
+          <div v-if="sectorDistribution.length > 12" class="sector-pills-more">
+            <el-tag
+              v-for="sec in sectorDistribution.slice(12, 30)"
+              :key="sec.name"
+              size="small"
+              type="info"
+              effect="plain"
+              class="sector-pill-click"
+              @click="selectSectorFromPopover(sec.name)"
+            >
+              {{ sec.name }} {{ sec.count }}
+            </el-tag>
+          </div>
+        </div>
+      </el-popover>
+    </div>
+
     <!-- 筛选区 -->
     <div class="filter-bar card">
       <el-form class="filter-form" inline>
@@ -136,6 +260,14 @@
           <el-tag type="info" size="small">昨日日期 {{ previousTradeDate }}</el-tag>
         </el-form-item>
         <el-form-item class="filter-actions">
+          <el-button
+            size="small"
+            :type="filters.onlyOneWord ? 'danger' : 'default'"
+            :plain="!filters.onlyOneWord"
+            @click="toggleOnlyOneWord"
+          >
+            仅看一字板
+          </el-button>
           <el-button @click="resetFilters">重置</el-button>
           <el-button type="warning" @click="refreshData" :loading="refreshing">刷新数据</el-button>
           <el-button @click="exportData">导出</el-button>
@@ -155,7 +287,22 @@
         :header-cell-style="{ background: '#fafafa', fontWeight: 500 }"
       >
         <el-table-column prop="stock_code" label="代码" width="95" fixed />
-        <el-table-column prop="stock_name" label="名称" width="90" fixed />
+        <el-table-column prop="stock_name" label="名称" width="115" fixed>
+          <template #default="{ row }">
+            <div class="name-badge-cell">
+              <span>{{ row.stock_name }}</span>
+              <el-tag
+                v-if="row.open_count > 0"
+                size="small"
+                type="warning"
+                effect="plain"
+                class="break-mini-tag"
+              >
+                炸{{ row.open_count }}
+              </el-tag>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column prop="continuous_limit_up_days" label="连板" width="75" align="center">
           <template #default="{ row }">
             <el-tag 
@@ -190,7 +337,12 @@
         </el-table-column>
         <el-table-column label="终封时间" width="95" align="center">
           <template #default="{ row }">
-            <span v-if="row.is_sealed && row.final_seal_time">{{ monitorSealTime(row, true) }}</span>
+            <span
+              v-if="row.is_sealed && row.final_seal_time"
+              :class="{ 'resealed-highlight': isResealedLater(row) }"
+            >
+              {{ monitorSealTime(row, true) }}
+            </span>
             <span v-else>-</span>
           </template>
         </el-table-column>
@@ -230,9 +382,14 @@
             {{ row.limit_up_price?.toFixed(2) }}
           </template>
         </el-table-column>
-        <el-table-column prop="seal_amount" label="封单(万)" width="95" align="right">
+        <el-table-column prop="seal_amount" label="封单(万)" width="115" align="right">
           <template #default="{ row }">
-            {{ row.seal_amount ? row.seal_amount.toFixed(0) : '-' }}
+            <div class="seal-amount-cell">
+              <div>{{ row.seal_amount ? row.seal_amount.toFixed(0) : '-' }}</div>
+              <div v-if="formatSealFloatRatio(row)" class="seal-float-ratio">
+                占流通 {{ formatSealFloatRatio(row) }}
+              </div>
+            </div>
           </template>
         </el-table-column>
         <el-table-column prop="turnover_rate" label="换手率" width="80" align="right">
@@ -324,7 +481,8 @@ const filters = reactive({
   status: '',
   minPrice: '',
   maxPrice: '',
-  activePriceRange: ''
+  activePriceRange: '',
+  onlyOneWord: false
 })
 
 interface FetchOptions {
@@ -361,6 +519,7 @@ const effectiveOrder = computed(() => sortDirection.value || (
 const tableData = computed(() => {
   // Realtime snapshots cover the whole market; retain both selected board scopes.
   const list = limitUpStore.realtimeList.filter(item => {
+    if (filters.onlyOneWord && !item.is_one_word) return false
     const days = getTodayBoardCount(item)
     return matchesBoardFilter(days, boardFilter.value)
       && matchesBoardFilter(item.yesterday_continuous_days, yesterdayBoardFilter.value)
@@ -584,7 +743,111 @@ function resetFilters() {
   filters.minPrice = ''
   filters.maxPrice = ''
   filters.activePriceRange = ''
+  filters.onlyOneWord = false
   return applyFilters()
+}
+
+function toggleOnlyOneWord() {
+  filters.onlyOneWord = !filters.onlyOneWord
+}
+
+function selectSectorFromPopover(sectorName: string) {
+  filters.reasonCategory = filters.reasonCategory === sectorName ? '' : sectorName
+  applyFilters()
+}
+
+const kpiStats = computed(() => {
+  const all = limitUpStore.realtimeList
+  const sealed = all.filter(item => getLimitUpStatus(item) !== '炸板')
+  const opened = all.filter(item => getLimitUpStatus(item) === '炸板')
+  const total = all.length
+  const sealRate = total > 0 ? (sealed.length / total) * 100 : 0
+  const continuous = sealed.filter(item => (item.continuous_limit_up_days || 0) >= 2)
+  const maxBoard = sealed.reduce((max, item) => Math.max(max, getTodayBoardCount(item) || 0), 0)
+  const firstBoardCount = sealed.filter(item => (getTodayBoardCount(item) || 0) === 1).length
+  const oneWordCount = sealed.filter(item => Boolean(item.is_one_word)).length
+  const oneWordContinuousCount = continuous.filter(item => Boolean(item.is_one_word)).length
+  const totalSealWan = sealed.reduce((sum, item) => sum + (item.seal_amount || 0), 0)
+
+  return {
+    total,
+    sealedCount: sealed.length,
+    openedCount: opened.length,
+    sealRate,
+    sealRateText: total > 0 ? `${sealRate.toFixed(1)}%` : '—',
+    continuousCount: continuous.length,
+    maxBoard,
+    firstBoardCount,
+    oneWordCount,
+    oneWordContinuousCount,
+    totalSealYi: (totalSealWan / 10000).toFixed(2)
+  }
+})
+
+const sealRateClass = computed(() => {
+  const r = kpiStats.value.sealRate
+  if (r >= 70) return 'is-up'
+  if (r >= 50) return 'is-warn'
+  return 'is-down'
+})
+
+const ladderGroups = computed(() => {
+  const map = new Map<number, LimitUpRealtime[]>()
+  limitUpStore.realtimeList.forEach(item => {
+    if (getLimitUpStatus(item) === '炸板') return
+    const boards = item.continuous_limit_up_days || 0
+    if (boards < 2) return
+    const arr = map.get(boards) || []
+    arr.push(item)
+    map.set(boards, arr)
+  })
+  return [...map.entries()]
+    .sort((a, b) => b[0] - a[0])
+    .map(([boards, items]) => ({
+      boards,
+      items: items.slice().sort((a, b) => (b.seal_amount || 0) - (a.seal_amount || 0))
+    }))
+})
+
+const sectorDistribution = computed(() => {
+  const counts = new Map<string, number>()
+  limitUpStore.realtimeList.forEach(item => {
+    if (getLimitUpStatus(item) === '炸板') return
+    const cat = (item.reason_category || '').trim() || '其他'
+    counts.set(cat, (counts.get(cat) || 0) + 1)
+  })
+  const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1])
+  const maxCnt = sorted[0]?.[1] || 1
+  return sorted.map(([name, count]) => ({
+    name,
+    count,
+    pct: Math.max(12, Math.round((count / maxCnt) * 100))
+  }))
+})
+
+const topSectorSummary = computed(() => {
+  const top = sectorDistribution.value.slice(0, 2)
+  if (top.length === 0) return '—'
+  return top.map(s => `${s.name} ${s.count}家`).join(' · ')
+})
+
+function formatSealInYi(wan: number | undefined | null): string {
+  if (!wan || wan <= 0) return '—'
+  if (wan >= 10000) return `${(wan / 10000).toFixed(2)}亿`
+  return `${wan.toFixed(0)}万`
+}
+
+function formatSealFloatRatio(row: LimitUpRealtime): string {
+  if (!row.seal_amount || !row.tradable_market_value || row.tradable_market_value <= 0) return ''
+  const pct = (row.seal_amount / row.tradable_market_value) * 100
+  if (!Number.isFinite(pct) || pct <= 0) return ''
+  return `${pct.toFixed(2)}%`
+}
+
+function isResealedLater(row: LimitUpRealtime): boolean {
+  const first = monitorSealTime(row)
+  const final = monitorSealTime(row, true)
+  return Boolean(first && final && first !== final)
 }
 
 async function refreshData() {
@@ -962,6 +1225,256 @@ onUnmounted(() => {
     .data-table {
       display: none;
     }
+
+    .monitor-kpi-strip {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+}
+
+.monitor-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+
+  .kpi-tile {
+    background: #fff;
+    border-radius: 8px;
+    padding: 10px 12px;
+    border: 1px solid #edf0f5;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+
+    &.is-interactive {
+      cursor: pointer;
+
+      &:hover {
+        border-color: #93c5fd;
+        box-shadow: 0 2px 8px rgba(22, 119, 255, 0.08);
+      }
+    }
+
+    &.is-active {
+      border-color: #ef4444;
+      background: #fff5f5;
+    }
+
+    .kpi-tile-label {
+      font-size: 12px;
+      color: #6b7280;
+      margin-bottom: 4px;
+    }
+
+    .kpi-tile-value {
+      font-size: 18px;
+      font-weight: 700;
+      color: #111827;
+      line-height: 1.25;
+
+      &.kpi-sector-top {
+        font-size: 13.5px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .kpi-sep {
+        color: #9ca3af;
+        font-weight: 400;
+        font-size: 14px;
+      }
+    }
+
+    .kpi-tile-sub {
+      margin-top: 3px;
+      font-size: 11px;
+      color: #9ca3af;
+    }
+  }
+}
+
+.name-badge-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+
+  .break-mini-tag {
+    padding: 0 4px;
+    height: 18px;
+    line-height: 16px;
+    font-size: 11px;
+  }
+}
+
+.resealed-highlight {
+  color: #d97706;
+  font-weight: 600;
+}
+
+.seal-amount-cell {
+  line-height: 1.25;
+
+  .seal-float-ratio {
+    font-size: 11px;
+    color: #6b7280;
+  }
+}
+
+.popover-panel {
+  .popover-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: #111827;
+    margin-bottom: 8px;
+  }
+
+  .popover-empty {
+    font-size: 12px;
+    color: #9ca3af;
+    padding: 8px 0;
+  }
+
+  .ladder-list {
+    max-height: 260px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .ladder-group {
+    .ladder-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 4px;
+
+      .ladder-cnt {
+        font-size: 11px;
+        color: #6b7280;
+      }
+    }
+
+    .ladder-items {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .ladder-stock {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 6px;
+      border-radius: 4px;
+      font-size: 12px;
+      cursor: pointer;
+
+      &:hover {
+        background: #f3f4f6;
+      }
+
+      .ladder-name {
+        font-weight: 600;
+        color: #1f2937;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .ladder-meta {
+        color: #6b7280;
+        font-variant-numeric: tabular-nums;
+      }
+    }
+  }
+
+  .popover-footer {
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px solid #f0f2f5;
+    font-size: 11px;
+    color: #6b7280;
+  }
+
+  .sector-bars {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 240px;
+    overflow-y: auto;
+  }
+
+  .sector-bar-row {
+    display: grid;
+    grid-template-columns: 92px minmax(0, 1fr) 26px;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    cursor: pointer;
+    padding: 2px 4px;
+    border-radius: 4px;
+
+    &:hover {
+      background: #f3f4f6;
+    }
+
+    .sector-bar-name {
+      color: #1f2937;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .sector-bar-track {
+      height: 7px;
+      border-radius: 4px;
+      background: #f1f5f9;
+      overflow: hidden;
+    }
+
+    .sector-bar-fill {
+      height: 100%;
+      border-radius: 4px;
+      background: linear-gradient(90deg, #60a5fa, #ef4444);
+    }
+
+    .sector-bar-cnt {
+      text-align: right;
+      font-weight: 600;
+      color: #374151;
+    }
+  }
+
+  .sector-pills-more {
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px solid #f0f2f5;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+
+    .sector-pill-click {
+      cursor: pointer;
+    }
+  }
+}
+
+.is-up {
+  color: #ef4444;
+}
+
+.is-down {
+  color: #10b981;
+}
+
+.is-warn {
+  color: #d97706;
+}
+
+@media (max-width: 1200px) {
+  .monitor-kpi-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 </style>

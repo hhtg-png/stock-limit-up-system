@@ -46,6 +46,12 @@ const router = createRouter({
       meta: { title: '直播复盘' }
     },
     {
+      path: '/hot-rank',
+      name: 'HotRank',
+      component: () => import('@/views/HotRank.vue'),
+      meta: { title: '人气热榜' }
+    },
+    {
       path: '/limit-up-classification',
       name: 'LimitUpClassification',
       component: () => import('@/views/LimitUpClassification.vue'),
