@@ -21,6 +21,10 @@
               <el-icon><DataBoard /></el-icon>
               <span>涨停监控</span>
             </el-menu-item>
+            <el-menu-item index="/auction-monitor">
+              <el-icon><Sunny /></el-icon>
+              <span>竞价异动</span>
+            </el-menu-item>
             <el-menu-item index="/statistics">
               <el-icon><PieChart /></el-icon>
               <span>报表分析</span>
@@ -185,7 +189,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   DataBoard, PieChart, Setting,
-  Fold, Expand, Bell, TrendCharts, Calendar, Document, Grid, Collection, MoreFilled, VideoCamera, Histogram, Star, Trophy
+  Fold, Expand, Bell, TrendCharts, Calendar, Document, Grid, Collection, MoreFilled, VideoCamera, Histogram, Star, Trophy, Sunny
 } from '@element-plus/icons-vue'
 import zhCn from 'element-plus/dist/locale/zh-cn.mjs'
 import AlertPanel from '@/components/alert/AlertPanel.vue'
@@ -231,6 +235,7 @@ const loadWatchlistPulse = () => {
 }
 const mobileNavItems = [
   { path: '/', label: '监控', icon: DataBoard },
+  { path: '/auction-monitor', label: '竞价', icon: Sunny },
   { path: '/statistics', label: '报表', icon: PieChart },
   { path: '/daily-analysis', label: '分析', icon: Calendar },
   { path: '/daily-info', label: '资讯', icon: Document },

@@ -1,5 +1,6 @@
 """Models package."""
 
+from .auction_snapshot import AuctionCheckpointSnapshot  # noqa: F401
 from .big_order import BigOrder  # noqa: F401
 from .hithink_archive import HiThinkDailyArchive  # noqa: F401
 from .dynamic_group import (  # noqa: F401
@@ -58,6 +59,7 @@ __all__ = [
     "DynamicGroupHistoryJob", "DynamicGroupHistoryRevision",
     "DynamicGroup", "DynamicGroupVersion", "DynamicGroupMember", "DynamicGroupEvent",
     "DynamicGroupSelection", "DynamicGroupSelectionItem", "DynamicGroupIntradayPoint", "DynamicGroupSampleClaim",
+    "AuctionCheckpointSnapshot",
     "BigOrder",
     "HiThinkDailyArchive",
     "CrawlerTask",

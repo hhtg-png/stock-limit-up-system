@@ -997,6 +997,78 @@ class HiThinkFinanceService:
             "data_status": data.get("data_status"),
         }
 
+    async def get_auction_snapshots_batch(
+        self,
+        stock_codes: List[str],
+        *,
+        stage: str = "final",
+        force: bool = False,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Batch fetch HiThink auction snapshots (up to 100 stocks per API call)."""
+        unique_ths: List[str] = []
+        seen = set()
+        for code in stock_codes:
+            ths = to_thscode(code)
+            if ths and "." in ths and ths not in seen:
+                seen.add(ths)
+                unique_ths.append(ths)
+        if not unique_ths:
+            return {}
+
+        out: Dict[str, Dict[str, Any]] = {}
+        for i in range(0, len(unique_ths), 100):
+            chunk = unique_ths[i : i + 100]
+            try:
+                res = await self._request(
+                    "/api/a-share/auction/snapshot",
+                    {"thscodes": ",".join(chunk), "stage": stage},
+                    ttl_override=120 if stage == "live" else 300,
+                    force=force,
+                )
+                for item in (res.get("data") or {}).get("item") or []:
+                    six = from_thscode(item.get("ticker") or item.get("thscode") or "")
+                    if len(six) == 6:
+                        out[six] = item
+            except Exception as exc:
+                logger.debug("Batch auction snapshot chunk skipped: {}", exc)
+        return out
+
+    async def get_short_term_benchmark(
+        self,
+        *,
+        trade_date: Optional[str] = None,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        """Fetch HiThink short-term sentiment benchmark auction list."""
+        try:
+            return await self._request(
+                "/api/a-share/auction/short-term-benchmark",
+                {"date": trade_date},
+                trade_date=trade_date,
+                ttl_override=300,
+                force=force,
+            )
+        except HiThinkFinanceError as exc:
+            if exc.api_code == 3002:
+                return {"data": {"date": trade_date or "", "item": []}, "request_id": "", "cache_hit": False}
+            raise
+
+    async def get_auction_opportunity_dates(self, *, force: bool = False) -> List[str]:
+        """Fetch available auction-opportunity trade dates in descending order."""
+        try:
+            res = await self._request(
+                "/api/a-share/special-data/auction-opportunity-dates",
+                {},
+                ttl_override=1800,
+                force=force,
+            )
+            dates = list((res.get("data") or {}).get("dates") or [])
+            dates.sort(reverse=True)
+            return dates
+        except Exception as exc:
+            logger.debug("get_auction_opportunity_dates skipped: {}", exc)
+            return []
+
     async def get_valuation_snapshot(self, stock_code: str, *, force: bool = False) -> Dict[str, Any]:
         thscode = to_thscode(stock_code)
         res = await self._request(

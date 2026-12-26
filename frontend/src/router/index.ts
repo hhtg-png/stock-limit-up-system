@@ -64,6 +64,12 @@ const router = createRouter({
       meta: { title: '龙虎榜与竞价' }
     },
     {
+      path: '/auction-monitor',
+      name: 'AuctionMonitor',
+      component: () => import('@/views/AuctionMonitor.vue'),
+      meta: { title: '集合竞价异动' }
+    },
+    {
       path: '/limit-up-classification',
       name: 'LimitUpClassification',
       component: () => import('@/views/LimitUpClassification.vue'),

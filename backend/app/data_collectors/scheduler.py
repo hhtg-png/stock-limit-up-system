@@ -388,7 +388,18 @@ class DataScheduler:
             max_instances=1, coalesce=True, replace_existing=True, misfire_grace_time=120,
         )
 
-        # 同花顺官方数据定时归档（工作日关键节点：09:26 竞价、15:10 涨停统计、17:40 龙虎榜）
+        # 同花顺官方数据定时归档（工作日关键节点：09:15/09:20/09:25 竞价演进、09:26 竞价机会、15:10 涨停统计、17:40 龙虎榜）
+        for ckpt, h, m, sec in (("0915", 9, 15, 35), ("0920", 9, 20, 15), ("0925", 9, 25, 15)):
+            self.scheduler.add_job(
+                self._capture_auction_checkpoint,
+                CronTrigger(day_of_week="mon-fri", hour=h, minute=m, second=sec, timezone=CN_TZ),
+                args=[ckpt],
+                id=f"auction_capture_{ckpt}",
+                name=f"集合竞价 {ckpt} 节点封单采样",
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=120,
+            )
         self.scheduler.add_job(
             self._archive_hithink_auction,
             CronTrigger(day_of_week="mon-fri", hour=9, minute=26, timezone=CN_TZ),
@@ -2342,6 +2353,21 @@ class DataScheduler:
             logger.error(f"Market review repair error: {e}")
             raise
 
+
+    async def _capture_auction_checkpoint(self, checkpoint: str):
+        """09:15 / 09:20 / 09:25 采样集合竞价封单演进并写入 SQLite"""
+        try:
+            from app.database import async_session_maker
+            from app.services.auction_monitor_service import auction_monitor_service
+            from app.services.hithink_finance_service import hithink_finance_service
+
+            if not hithink_finance_service.is_configured():
+                return
+            async with async_session_maker() as session:
+                res = await auction_monitor_service.capture_checkpoint(session, checkpoint=checkpoint)
+            logger.info("Auction checkpoint {} captured: {}", checkpoint, res)
+        except Exception as e:
+            logger.warning(f"Auction checkpoint {checkpoint} capture error: {e}")
 
     async def _archive_hithink_auction(self):
         """09:26 归档同花顺官方集合竞价机会快照"""
