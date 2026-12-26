@@ -152,6 +152,59 @@ class DragonTigerApiTests(unittest.TestCase):
             self.assertEqual(res["risk_count"], 1)
             self.assertEqual(res["risk_items"][0]["seq"], "101")
 
+    def test_merge_eastmoney_lhb_seats_handles_duplicate_institutions(self):
+        ths_entry = {
+            "range_days": 1,
+            "buy_departments": [
+                {"name": "国信证券股份有限公司浙江互联网分公司", "department_id": "Q11D4B419D"},
+            ],
+            "sell_departments": [
+                {"name": "机构专用", "department_id": "THS59"},
+                {"name": "机构专用", "department_id": "THS59"},
+            ],
+        }
+        em_buy = [
+            {
+                "OPERATEDEPT_NAME": "国信证券股份有限公司浙江互联网分公司",
+                "EXPLANATION": "日换手率达到20%的前5只证券",
+                "ACCUM_AMOUNT": 4736149078,
+                "BUY": 108544531.98,
+                "SELL": 57975637.0,
+                "NET": 50568894.98,
+                "TOTAL_BUYRIO": 0.0229,
+                "TOTAL_SELLRIO": 0.0122,
+                "RISE_PROBABILITY_3DAY": 30.3,
+            }
+        ]
+        em_sell = [
+            {
+                "OPERATEDEPT_NAME": "机构专用",
+                "EXPLANATION": "日换手率达到20%的前5只证券",
+                "BUY": 0,
+                "SELL": 88948811.98,
+                "NET": -88948811.98,
+                "TOTAL_BUYRIO": 0,
+                "TOTAL_SELLRIO": 0.0188,
+            },
+            {
+                "OPERATEDEPT_NAME": "机构专用",
+                "EXPLANATION": "日换手率达到20%的前5只证券",
+                "BUY": 17609564.0,
+                "SELL": 69791585.0,
+                "NET": -52182021.0,
+                "TOTAL_BUYRIO": 0.0037,
+                "TOTAL_SELLRIO": 0.0147,
+            },
+        ]
+        merged = HiThinkFinanceService._merge_lhb_seats(ths_entry, em_buy, em_sell)
+        self.assertEqual(merged["explanation"], "日换手率达到20%的前5只证券")
+        self.assertAlmostEqual(merged["buy_departments"][0]["buy_value"], 108544531.98)
+        self.assertAlmostEqual(merged["buy_departments"][0]["net_value"], 50568894.98)
+        self.assertAlmostEqual(merged["sell_departments"][0]["sell_value"], 88948811.98)
+        self.assertAlmostEqual(merged["sell_departments"][1]["sell_value"], 69791585.0)
+        self.assertAlmostEqual(merged["buy_total"], 108544531.98)
+        self.assertAlmostEqual(merged["sell_total"], 88948811.98 + 69791585.0)
+
 
 if __name__ == "__main__":
     unittest.main()

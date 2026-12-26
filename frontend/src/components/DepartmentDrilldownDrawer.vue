@@ -25,6 +25,13 @@
         </div>
       </div>
 
+      <!-- 营业部统计条 -->
+      <div v-if="historyItems.length > 0" class="dept-stats-bar">
+        <span v-if="totalCount != null">累计上榜 <strong>{{ totalCount.toLocaleString() }}</strong> 次</span>
+        <span>本页净买占比 <strong>{{ pageNetBuyRatio }}%</strong></span>
+        <span>本页净买合计 <strong :class="numClass(pageNetBuySum)">{{ formatYuan(pageNetBuySum) }}</strong></span>
+      </div>
+
       <!-- 筛选条 -->
       <div class="filter-bar">
         <el-select v-model="minNetBuy" size="small" style="width: 135px" @change="loadData(1)">
@@ -61,7 +68,13 @@
             <span :class="numClass(row.net_buy_amount)">{{ formatYuan(row.net_buy_amount) }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="rank_type" label="榜单" width="76" show-overflow-tooltip />
+        <el-table-column label="榜单" width="70" align="center">
+          <template #default="{ row }">
+            <el-tag size="small" :type="isThreeDayRank(row.rank_type) ? 'warning' : 'info'" effect="plain">
+              {{ formatRankType(row.rank_type) }}
+            </el-tag>
+          </template>
+        </el-table-column>
       </el-table>
 
       <div class="pager-row">
@@ -96,8 +109,29 @@ const classicInfo = ref<DepartmentClassicRecordData | null>(null)
 const historyItems = ref<DepartmentHistoryItem[]>([])
 const page = ref(1)
 const hasNext = ref(false)
+const totalCount = ref<number | null>(null)
 const minNetBuy = ref<number>(0)
 const sortField = ref<'trade_date' | 'change_ratio' | 'net_buy_amount'>('trade_date')
+
+const pageNetBuySum = computed(() =>
+  historyItems.value.reduce((sum, item) => sum + Number(item.net_buy_amount || 0), 0)
+)
+const pageNetBuyRatio = computed(() => {
+  if (historyItems.value.length === 0) return '0'
+  const buyCnt = historyItems.value.filter(item => Number(item.net_buy_amount || 0) > 0).length
+  return Math.round((buyCnt / historyItems.value.length) * 100)
+})
+
+function isThreeDayRank(rankType: string | number | null | undefined): boolean {
+  const s = String(rankType ?? '')
+  return s === '1' || s === '3' || s.includes('3日') || s.includes('三日')
+}
+
+function formatRankType(rankType: string | number | null | undefined): string {
+  if (rankType === 0 || rankType === '0' || rankType === '' || rankType == null) return '当日'
+  if (isThreeDayRank(rankType)) return '3日'
+  return String(rankType)
+}
 
 const drawerTitle = computed(() => {
   return classicInfo.value?.department_name || props.departmentName || `营业部 ${props.departmentId}`
@@ -149,6 +183,7 @@ async function loadData(targetPage = 1, force = false) {
     classicInfo.value = res.classic || null
     historyItems.value = res.history?.item || []
     page.value = res.history?.pagination?.page || targetPage
+    totalCount.value = res.history?.pagination?.total ?? null
     hasNext.value = Boolean(res.history?.pagination?.has_next)
   } catch (err: any) {
     ElMessage.error(err?.response?.data?.detail || '获取营业部历史战绩失败')
@@ -204,6 +239,18 @@ watch(
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.dept-stats-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #f8fafc;
+  font-size: 12.5px;
+  color: #475569;
 }
 
 .dept-table {

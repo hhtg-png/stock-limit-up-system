@@ -4,7 +4,7 @@
     <div class="toolbar">
       <div class="toolbar-left">
         <h3>龙虎榜与竞价机会</h3>
-        <el-tag size="small" type="primary" effect="plain">同花顺官方数据源</el-tag>
+        <el-tag size="small" type="primary" effect="plain">同花顺官方 + 席位金额融合</el-tag>
         <el-tag v-if="activeTradeDate" size="small" type="info" effect="plain">
           交易日 {{ activeTradeDate }}
         </el-tag>
@@ -47,28 +47,51 @@
       </div>
     </div>
 
-    <!-- 同花顺官方涨停强度与晋级率校验条 -->
-    <div v-if="limitStats" class="stats-strip">
-      <div class="stat-pill">
-        <span class="stat-label">官方封板率</span>
-        <strong :class="sealRateClass(limitStats.seal_rate)">
-          {{ formatRatioPct(limitStats.seal_rate) }}
-        </strong>
-        <span class="stat-sub">
-          封 {{ limitStats.limit_up_stock_count }} / 炸 {{ limitStats.open_stock_count }}
-        </span>
+    <!-- 当日龙虎榜资金汇总 + 官方涨停晋级统计 -->
+    <div class="kpi-strip">
+      <div v-if="lhbSummary.count > 0" class="stat-pill stat-pill--strong">
+        <span class="stat-label">龙虎榜总买</span>
+        <strong class="is-up">{{ formatYuan(lhbSummary.totalBuy) }}</strong>
+        <span class="stat-sub">共 {{ lhbSummary.count }} 条</span>
       </div>
-      <div
-        v-for="b in limitStats.page_boards"
-        :key="b.board_level"
-        class="stat-pill"
-      >
-        <span class="stat-label">{{ boardLevelLabel(b.board_level) }}</span>
-        <strong>{{ b.stock_count }}家</strong>
-        <span v-if="b.promotion_rate != null" class="stat-sub">
-          晋级 {{ formatRatioPct(b.promotion_rate) }}
-        </span>
+      <div v-if="lhbSummary.count > 0" class="stat-pill stat-pill--strong">
+        <span class="stat-label">龙虎榜总卖</span>
+        <strong class="is-down">{{ formatYuan(lhbSummary.totalSell) }}</strong>
       </div>
+      <div v-if="lhbSummary.count > 0" class="stat-pill stat-pill--strong">
+        <span class="stat-label">龙虎榜总净买</span>
+        <strong :class="numClass(lhbSummary.totalNet)">{{ formatYuan(lhbSummary.totalNet) }}</strong>
+      </div>
+      <div v-if="lhbSummary.count > 0" class="stat-pill">
+        <span class="stat-label">机构净买合计</span>
+        <strong :class="numClass(lhbSummary.orgNet)">{{ formatYuan(lhbSummary.orgNet) }}</strong>
+      </div>
+      <div v-if="lhbSummary.count > 0" class="stat-pill">
+        <span class="stat-label">游资净买合计</span>
+        <strong :class="numClass(lhbSummary.hotMoneyNet)">{{ formatYuan(lhbSummary.hotMoneyNet) }}</strong>
+      </div>
+      <template v-if="limitStats">
+        <div class="stat-pill">
+          <span class="stat-label">官方封板率</span>
+          <strong :class="sealRateClass(limitStats.seal_rate)">
+            {{ formatRatioPct(limitStats.seal_rate) }}
+          </strong>
+          <span class="stat-sub">
+            封 {{ limitStats.limit_up_stock_count }} / 炸 {{ limitStats.open_stock_count }}
+          </span>
+        </div>
+        <div
+          v-for="b in limitStats.page_boards"
+          :key="b.board_level"
+          class="stat-pill"
+        >
+          <span class="stat-label">{{ boardLevelLabel(b.board_level) }}</span>
+          <strong>{{ b.stock_count }}家</strong>
+          <span v-if="b.promotion_rate != null" class="stat-sub">
+            晋级 {{ formatRatioPct(b.promotion_rate) }}
+          </span>
+        </div>
+      </template>
     </div>
 
     <!-- 主内容卡片 -->
@@ -82,7 +105,27 @@
 
       <!-- 全部榜 / 机构榜 -->
       <template v-if="activeTab === 'all' || activeTab === 'org'">
-        <el-table :data="filteredStockItems" stripe size="small" class="dt-table">
+        <div class="quick-filter-bar">
+          <el-button
+            v-for="pill in quickFilterOptions"
+            :key="pill.key"
+            size="small"
+            :type="quickFilter === pill.key ? 'primary' : 'default'"
+            :plain="quickFilter !== pill.key"
+            @click="quickFilter = pill.key"
+          >
+            {{ pill.label }}
+          </el-button>
+          <span class="filter-count">当前显示 {{ filteredStockItems.length }} 条（点击行或「席位明细」查看买卖前五金额）</span>
+        </div>
+
+        <el-table
+          :data="filteredStockItems"
+          stripe
+          size="small"
+          class="dt-table"
+          @row-click="openSeatDrawer"
+        >
           <el-table-column label="代码 / 名称" min-width="175" fixed>
             <template #default="{ row }">
               <div class="stock-cell">
@@ -94,49 +137,67 @@
                   <StarFilled v-if="watchlistStore.has(row.ticker)" />
                   <Star v-else />
                 </el-icon>
-                <a class="code-link" @click="goStock(row.ticker)">{{ row.ticker }}</a>
+                <a class="code-link" @click.stop="goStock(row.ticker)">{{ row.ticker }}</a>
                 <span class="stock-name">{{ row.name }}</span>
                 <el-tag v-if="row.range_days === 3" size="small" type="warning" effect="plain">3日</el-tag>
               </div>
             </template>
           </el-table-column>
 
-          <el-table-column prop="change" label="涨跌幅" width="90" align="right" sortable>
+          <el-table-column prop="change" label="涨跌幅" width="84" align="right" sortable>
             <template #default="{ row }">
               <span :class="numClass(row.change)">{{ formatSignedRatioPct(row.change) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column prop="net_value" label="龙虎榜净买" width="110" align="right" sortable>
+          <el-table-column prop="buy_value" label="买入额" width="96" align="right" sortable>
+            <template #default="{ row }">
+              <span class="is-up">{{ formatYuan(row.buy_value) }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column prop="sell_value" label="卖出额" width="96" align="right" sortable>
+            <template #default="{ row }">
+              <span class="is-down">{{ formatYuan(row.sell_value) }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column prop="net_value" label="龙虎榜净买" width="102" align="right" sortable>
             <template #default="{ row }">
               <span :class="numClass(row.net_value)">{{ formatYuan(row.net_value) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column prop="org_net_value" label="机构净买" width="110" align="right" sortable>
+          <el-table-column prop="net_rate" label="净买占比" width="88" align="right" sortable>
+            <template #default="{ row }">
+              <span :class="numClass(row.net_rate)">{{ formatSignedRatioPct(row.net_rate) }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column prop="org_net_value" label="机构净买" width="100" align="right" sortable>
             <template #default="{ row }">
               <span :class="numClass(row.org_net_value)">{{ formatYuan(row.org_net_value) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column label="机构买/卖" width="90" align="center">
+          <el-table-column label="机构买/卖" width="78" align="center">
             <template #default="{ row }">
               <span v-if="row.org_buy_num || row.org_sell_num">
                 <span class="is-up">{{ row.org_buy_num || 0 }}</span>
-                <span class="muted"> / </span>
+                <span class="muted">/</span>
                 <span class="is-down">{{ row.org_sell_num || 0 }}</span>
               </span>
               <span v-else class="muted">—</span>
             </template>
           </el-table-column>
 
-          <el-table-column prop="hot_money_net_value" label="游资净买" width="110" align="right" sortable>
+          <el-table-column prop="hot_money_net_value" label="游资净买" width="100" align="right" sortable>
             <template #default="{ row }">
               <span :class="numClass(row.hot_money_net_value)">{{ formatYuan(row.hot_money_net_value) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column prop="hot_rank" label="人气" width="75" align="right" sortable>
+          <el-table-column prop="hot_rank" label="人气" width="70" align="right" sortable>
             <template #default="{ row }">
               <el-tag v-if="row.hot_rank && row.hot_rank <= 50" size="small" type="danger" effect="light">
                 #{{ row.hot_rank }}
@@ -146,15 +207,15 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="上榜原因 / 概念" min-width="220" show-overflow-tooltip>
+          <el-table-column label="上榜原因 / 概念" min-width="200" show-overflow-tooltip>
             <template #default="{ row }">
               <span>{{ row.limit_reason || formatConcepts(row.concept_list) || '—' }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column label="操作" width="90" align="center" fixed="right">
+          <el-table-column label="操作" width="84" align="center" fixed="right">
             <template #default="{ row }">
-              <el-button size="small" type="primary" link @click="openSeatDrawer(row)">
+              <el-button size="small" type="primary" link @click.stop="openSeatDrawer(row)">
                 席位明细
               </el-button>
             </template>
@@ -164,6 +225,10 @@
 
       <!-- 知名游资榜 -->
       <template v-else-if="activeTab === 'hot_money'">
+        <div class="quick-filter-bar">
+          <el-switch v-model="onlyNetBuyHotMoney" active-text="仅看净买入席位" />
+          <span class="filter-count">共 {{ filteredHotMoneyGroups.length }} 位知名游资上榜</span>
+        </div>
         <el-empty v-if="!loading && filteredHotMoneyGroups.length === 0" description="暂无游资上榜记录" />
         <div v-else class="hot-money-grid">
           <el-card
@@ -184,26 +249,33 @@
               <div
                 v-for="(st, idx) in group.rows"
                 :key="`${group.name}-${st.ticker}-${idx}`"
-                class="youzi-stock-row"
+                class="youzi-stock-block"
               >
-                <div class="youzi-stock-left">
-                  <el-icon
-                    class="star-btn"
-                    :class="{ starred: watchlistStore.has(st.ticker) }"
-                    @click.stop="toggleStar(st.ticker, st.name)"
-                  >
-                    <StarFilled v-if="watchlistStore.has(st.ticker)" />
-                    <Star v-else />
-                  </el-icon>
-                  <a class="code-link" @click="goStock(st.ticker)">{{ st.ticker }}</a>
-                  <span class="stock-name">{{ st.name }}</span>
-                  <span :class="numClass(st.change)" class="mini-pct">{{ formatSignedRatioPct(st.change) }}</span>
+                <div class="youzi-stock-row">
+                  <div class="youzi-stock-left">
+                    <el-icon
+                      class="star-btn"
+                      :class="{ starred: watchlistStore.has(st.ticker) }"
+                      @click.stop="toggleStar(st.ticker, st.name)"
+                    >
+                      <StarFilled v-if="watchlistStore.has(st.ticker)" />
+                      <Star v-else />
+                    </el-icon>
+                    <a class="code-link" @click="goStock(st.ticker)">{{ st.ticker }}</a>
+                    <span class="stock-name">{{ st.name }}</span>
+                    <span :class="numClass(st.change)" class="mini-pct">{{ formatSignedRatioPct(st.change) }}</span>
+                  </div>
+                  <div class="youzi-stock-right">
+                    <span :class="numClass(st.hot_money_item_net_value ?? st.net_value)">
+                      {{ formatYuan(st.hot_money_item_net_value ?? st.net_value) }}
+                    </span>
+                    <el-button size="small" type="primary" link @click="openSeatDrawer(st)">席位</el-button>
+                  </div>
                 </div>
-                <div class="youzi-stock-right">
-                  <span :class="numClass(st.hot_money_item_net_value ?? st.net_value)">
-                    {{ formatYuan(st.hot_money_item_net_value ?? st.net_value) }}
-                  </span>
-                  <el-button size="small" type="primary" link @click="openSeatDrawer(st)">席位</el-button>
+                <div class="youzi-stock-sub">
+                  <span>买 <b class="is-up">{{ formatYuan(st.buy_value) }}</b> / 卖 <b class="is-down">{{ formatYuan(st.sell_value) }}</b></span>
+                  <span v-if="st.amount">成交 {{ formatYuan(st.amount) }}</span>
+                  <span v-if="st.limit_reason" class="youzi-reason">{{ st.limit_reason }}</span>
                 </div>
               </div>
             </div>
@@ -225,6 +297,15 @@
             active-text="排除ST"
             @change="loadAuction(1)"
           />
+          <el-select
+            v-model="selectedAuctionWarn"
+            size="small"
+            clearable
+            placeholder="按异动类型筛选"
+            style="width: 145px"
+          >
+            <el-option v-for="w in auctionWarnOptions" :key="w" :label="w" :value="w" />
+          </el-select>
           <span class="muted">共 {{ auctionTotal ?? auctionItems.length }} 条竞价机会</span>
         </div>
 
@@ -246,7 +327,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="异动类型" width="125">
+          <el-table-column label="异动类型" width="120">
             <template #default="{ row }">
               <el-tag size="small" type="danger" effect="light">
                 {{ row.warn_name || row.warn_type }}
@@ -254,26 +335,34 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="触发时间" width="95" align="center">
+          <el-table-column label="触发时间" width="90" align="center">
             <template #default="{ row }">{{ formatTsTime(row.warn_timestamp) }}</template>
           </el-table-column>
 
-          <el-table-column prop="bid_price" label="匹配价" width="85" align="right">
+          <el-table-column prop="bid_price" label="匹配价" width="80" align="right">
             <template #default="{ row }">{{ row.bid_price != null ? row.bid_price.toFixed(2) : '—' }}</template>
           </el-table-column>
 
-          <el-table-column prop="bid_change_ratio" label="竞价涨幅" width="95" align="right" sortable>
+          <el-table-column prop="bid_change_ratio" label="竞价涨幅" width="92" align="right" sortable>
             <template #default="{ row }">
               <span :class="numClass(row.bid_change_ratio)">{{ formatSignedRatioPct(row.bid_change_ratio) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column prop="bid_amount" label="竞价金额" width="110" align="right" sortable>
+          <el-table-column prop="bid_amount" label="竞价金额" width="102" align="right" sortable>
             <template #default="{ row }">{{ formatYuan(row.bid_amount) }}</template>
           </el-table-column>
 
-          <el-table-column prop="previous_amount" label="昨日成交额" width="115" align="right" sortable>
+          <el-table-column prop="previous_amount" label="昨日成交额" width="108" align="right" sortable>
             <template #default="{ row }">{{ formatYuan(row.previous_amount) }}</template>
+          </el-table-column>
+
+          <el-table-column label="竞昨比" width="86" align="right">
+            <template #default="{ row }">
+              <span :class="bidPrevRatioNum(row) >= 10 ? 'is-up' : 'muted'">
+                {{ formatBidPrevRatio(row) }}
+              </span>
+            </template>
           </el-table-column>
         </el-table>
 
@@ -289,55 +378,140 @@
       </template>
     </div>
 
-    <!-- 个股机构与买卖席位抽屉 -->
+    <!-- 个股机构与买卖席位抽屉（含每个席位精确买入/卖出/净买金额） -->
     <el-drawer
       v-model="seatDrawerVisible"
       :title="seatDrawerTitle"
-      size="460px"
+      size="680px"
     >
       <div v-loading="seatLoading" class="seat-drawer-body">
         <el-empty v-if="!seatLoading && seatEntries.length === 0" description="暂无该股龙虎榜机构席位明细" />
         <div v-for="(entry, idx) in seatEntries" :key="idx" class="seat-block">
           <div class="seat-block-head">
-            <el-tag size="small" :type="entry.range_days === 3 ? 'warning' : 'primary'">
-              {{ entry.range_days === 3 ? '3日榜' : '当日榜' }}
-            </el-tag>
-            <span class="muted">{{ entry.start_date }} ~ {{ entry.end_date }}</span>
-          </div>
-          <div class="seat-metrics">
-            <span>机构买：<strong class="is-up">{{ formatYuan(entry.org_buy_value) }}</strong> ({{ entry.org_buy_num || 0 }}家)</span>
-            <span>机构卖：<strong class="is-down">{{ formatYuan(entry.org_sell_value) }}</strong> ({{ entry.org_sell_num || 0 }}家)</span>
-            <span>净买：<strong :class="numClass(entry.org_net_value)">{{ formatYuan(entry.org_net_value) }}</strong></span>
-          </div>
-          <div class="dept-list">
-            <div class="dept-title is-up">买入前五席位（点击营业部查历史战绩）</div>
-            <div v-for="(d, i) in entry.buy_departments || []" :key="`b-${i}`" class="dept-row">
-              <span class="dept-idx">买{{ i + 1 }}</span>
-              <button
-                v-if="isClickableDept(d.department_id)"
-                type="button"
-                class="dept-link-btn"
-                @click="openDeptDrawer(d.department_id!, d.name)"
-              >
-                {{ d.name }}
-              </button>
-              <span v-else>{{ d.name }}</span>
+            <div class="seat-head-left">
+              <el-tag size="small" :type="entry.range_days === 3 ? 'warning' : 'primary'">
+                {{ entry.range_days === 3 ? '3日榜' : '当日榜' }}
+              </el-tag>
+              <span class="muted">{{ entry.start_date }} ~ {{ entry.end_date }}</span>
+              <span v-if="entry.accum_amount" class="muted">· 总成交 {{ formatYuan(entry.accum_amount) }}</span>
             </div>
           </div>
-          <div class="dept-list">
-            <div class="dept-title is-down">卖出前五席位（点击营业部查历史战绩）</div>
-            <div v-for="(d, i) in entry.sell_departments || []" :key="`s-${i}`" class="dept-row">
-              <span class="dept-idx">卖{{ i + 1 }}</span>
-              <button
-                v-if="isClickableDept(d.department_id)"
-                type="button"
-                class="dept-link-btn"
-                @click="openDeptDrawer(d.department_id!, d.name)"
-              >
-                {{ d.name }}
-              </button>
-              <span v-else>{{ d.name }}</span>
+
+          <div v-if="entry.explanation" class="seat-reason">
+            上榜原因：{{ entry.explanation }}
+          </div>
+
+          <div class="seat-kpi-grid">
+            <div v-if="entry.buy_total != null" class="seat-kpi-box">
+              <span>买五合计</span>
+              <strong class="is-up">{{ formatYuan(entry.buy_total) }}</strong>
             </div>
+            <div v-if="entry.sell_total != null" class="seat-kpi-box">
+              <span>卖五合计</span>
+              <strong class="is-down">{{ formatYuan(entry.sell_total) }}</strong>
+            </div>
+            <div v-if="entry.net_total != null" class="seat-kpi-box">
+              <span>龙虎榜净买</span>
+              <strong :class="numClass(entry.net_total)">{{ formatYuan(entry.net_total) }}</strong>
+            </div>
+            <div class="seat-kpi-box">
+              <span>机构买 / 卖 ({{ entry.org_buy_num || 0 }}/{{ entry.org_sell_num || 0 }})</span>
+              <strong :class="numClass(entry.org_net_value)">
+                净 {{ formatYuan(entry.org_net_value) }}
+              </strong>
+            </div>
+          </div>
+
+          <!-- 买入前五表格 -->
+          <div class="dept-table-wrap">
+            <div class="dept-title is-up">买入前五营业部（点击营业部查历史战绩）</div>
+            <el-table :data="entry.buy_departments || []" size="small" border class="seat-sub-table">
+              <el-table-column label="席位" min-width="220">
+                <template #default="{ row, $index }">
+                  <div class="dept-name-cell">
+                    <span class="dept-idx">买{{ $index + 1 }}</span>
+                    <button
+                      v-if="isClickableDept(row.department_id)"
+                      type="button"
+                      class="dept-link-btn"
+                      @click="openDeptDrawer(row.department_id!, row.name)"
+                    >
+                      {{ row.name }}
+                    </button>
+                    <el-tag v-else-if="row.name === '机构专用'" size="small" type="danger" effect="light">
+                      机构专用
+                    </el-tag>
+                    <span v-else>{{ row.name }}</span>
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column label="买入额" width="90" align="right">
+                <template #default="{ row }">
+                  <span class="is-up">{{ formatYuan(row.buy_value) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="卖出额" width="84" align="right">
+                <template #default="{ row }">
+                  <span :class="row.sell_value ? 'is-down' : 'muted'">{{ formatYuan(row.sell_value) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="净买额" width="90" align="right">
+                <template #default="{ row }">
+                  <span :class="numClass(row.net_value)">{{ formatYuan(row.net_value) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="占成交" width="68" align="right">
+                <template #default="{ row }">
+                  <span class="muted">{{ formatRatioPct(row.buy_ratio) }}</span>
+                </template>
+              </el-table-column>
+            </el-table>
+          </div>
+
+          <!-- 卖出前五表格 -->
+          <div class="dept-table-wrap">
+            <div class="dept-title is-down">卖出前五营业部（点击营业部查历史战绩）</div>
+            <el-table :data="entry.sell_departments || []" size="small" border class="seat-sub-table">
+              <el-table-column label="席位" min-width="220">
+                <template #default="{ row, $index }">
+                  <div class="dept-name-cell">
+                    <span class="dept-idx">卖{{ $index + 1 }}</span>
+                    <button
+                      v-if="isClickableDept(row.department_id)"
+                      type="button"
+                      class="dept-link-btn"
+                      @click="openDeptDrawer(row.department_id!, row.name)"
+                    >
+                      {{ row.name }}
+                    </button>
+                    <el-tag v-else-if="row.name === '机构专用'" size="small" type="success" effect="light">
+                      机构专用
+                    </el-tag>
+                    <span v-else>{{ row.name }}</span>
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column label="买入额" width="84" align="right">
+                <template #default="{ row }">
+                  <span :class="row.buy_value ? 'is-up' : 'muted'">{{ formatYuan(row.buy_value) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="卖出额" width="90" align="right">
+                <template #default="{ row }">
+                  <span class="is-down">{{ formatYuan(row.sell_value) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="净买额" width="90" align="right">
+                <template #default="{ row }">
+                  <span :class="numClass(row.net_value)">{{ formatYuan(row.net_value) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="占成交" width="68" align="right">
+                <template #default="{ row }">
+                  <span class="muted">{{ formatRatioPct(row.sell_ratio) }}</span>
+                </template>
+              </el-table-column>
+            </el-table>
           </div>
         </div>
       </div>
@@ -385,6 +559,18 @@ const activeTab = ref<'all' | 'org' | 'hot_money' | 'auction'>('all')
 const selectedDate = ref<string>('')
 const activeTradeDate = ref<string>('')
 const keyword = ref('')
+const quickFilter = ref<'all' | 'net_buy' | 'org_buy' | 'hot_buy' | 'limit_up' | '3day'>('all')
+const onlyNetBuyHotMoney = ref(false)
+const selectedAuctionWarn = ref('')
+
+const quickFilterOptions = [
+  { key: 'all', label: '全部' },
+  { key: 'net_buy', label: '龙虎榜净买' },
+  { key: 'org_buy', label: '机构净买' },
+  { key: 'hot_buy', label: '游资净买' },
+  { key: 'limit_up', label: '涨停上榜' },
+  { key: '3day', label: '3日榜' }
+] as const
 
 const limitStats = ref<OfficialLimitUpStatsData | null>(null)
 const allItems = ref<DragonTigerStockItem[]>([])
@@ -409,46 +595,36 @@ const deptDrawerVisible = ref(false)
 const activeDeptId = ref('')
 const activeDeptName = ref('')
 
-function isClickableDept(depId?: string): boolean {
-  return Boolean(depId && depId !== 'THS59')
-}
-
-function openDeptDrawer(depId: string, name: string) {
-  activeDeptId.value = depId
-  activeDeptName.value = name
-  deptDrawerVisible.value = true
-}
-
-async function loadTelemetry() {
-  try {
-    const res = await getHiThinkStatus()
-    telemetry.value = res.telemetry
-  } catch {
-    // Non-blocking
-  }
-}
-
-async function handleArchiveSync() {
-  archiving.value = true
-  try {
-    const res = await syncHiThinkArchive({
-      trade_date: selectedDate.value || undefined,
-      force: false
-    })
-    ElMessage.success(`已归档 ${res.archived?.length || 0} 项同花顺官方快照，历史查询将 0 消耗额度`)
-    await loadTelemetry()
-  } catch (err: any) {
-    ElMessage.error(err?.response?.data?.detail || '归档同步失败')
-  } finally {
-    archiving.value = false
-  }
-}
+const lhbSummary = computed(() => {
+  const source = activeTab.value === 'org' ? orgItems.value : allItems.value
+  let totalBuy = 0
+  let totalSell = 0
+  let totalNet = 0
+  let orgNet = 0
+  let hotMoneyNet = 0
+  source.forEach(item => {
+    totalBuy += Number(item.buy_value || 0)
+    totalSell += Number(item.sell_value || 0)
+    totalNet += Number(item.net_value || 0)
+    orgNet += Number(item.org_net_value || 0)
+    hotMoneyNet += Number(item.hot_money_net_value || 0)
+  })
+  return { count: source.length, totalBuy, totalSell, totalNet, orgNet, hotMoneyNet }
+})
 
 const filteredStockItems = computed(() => {
   const source = activeTab.value === 'org' ? orgItems.value : allItems.value
+  let list = source.slice()
+
+  if (quickFilter.value === 'net_buy') list = list.filter(s => (s.net_value || 0) > 0)
+  else if (quickFilter.value === 'org_buy') list = list.filter(s => (s.org_net_value || 0) > 0)
+  else if (quickFilter.value === 'hot_buy') list = list.filter(s => (s.hot_money_net_value || 0) > 0)
+  else if (quickFilter.value === 'limit_up') list = list.filter(s => (s.change || 0) >= 0.095)
+  else if (quickFilter.value === '3day') list = list.filter(s => s.range_days === 3)
+
   const kw = keyword.value.trim().toLowerCase()
-  if (!kw) return source
-  return source.filter(
+  if (!kw) return list
+  return list.filter(
     s =>
       (s.ticker || '').toLowerCase().includes(kw) ||
       (s.name || '').toLowerCase().includes(kw) ||
@@ -458,9 +634,13 @@ const filteredStockItems = computed(() => {
 })
 
 const filteredHotMoneyGroups = computed(() => {
+  let list = hotMoneyGroups.value.slice()
+  if (onlyNetBuyHotMoney.value) {
+    list = list.filter(g => (g.buying || 0) > 0)
+  }
   const kw = keyword.value.trim().toLowerCase()
-  if (!kw) return hotMoneyGroups.value
-  return hotMoneyGroups.value.filter(
+  if (!kw) return list
+  return list.filter(
     g =>
       (g.name || '').toLowerCase().includes(kw) ||
       (g.rows || []).some(
@@ -469,16 +649,39 @@ const filteredHotMoneyGroups = computed(() => {
   )
 })
 
+const auctionWarnOptions = computed(() => {
+  const set = new Set<string>()
+  auctionItems.value.forEach(item => {
+    const label = item.warn_name || item.warn_type
+    if (label) set.add(label)
+  })
+  return [...set]
+})
+
 const filteredAuctionItems = computed(() => {
+  let list = auctionItems.value.slice()
+  if (selectedAuctionWarn.value) {
+    list = list.filter(item => (item.warn_name || item.warn_type) === selectedAuctionWarn.value)
+  }
   const kw = keyword.value.trim().toLowerCase()
-  if (!kw) return auctionItems.value
-  return auctionItems.value.filter(
+  if (!kw) return list
+  return list.filter(
     item =>
       (item.ticker || '').toLowerCase().includes(kw) ||
       (item.name || '').toLowerCase().includes(kw) ||
       (item.warn_name || '').toLowerCase().includes(kw)
   )
 })
+
+function isClickableDept(depId?: string): boolean {
+  return Boolean(depId && depId !== 'THS59')
+}
+
+function openDeptDrawer(depId: string, name: string) {
+  activeDeptId.value = depId
+  activeDeptName.value = name
+  deptDrawerVisible.value = true
+}
 
 function formatYuan(val: number | null | undefined): string {
   if (val == null || Number.isNaN(val)) return '—'
@@ -498,6 +701,16 @@ function formatSignedRatioPct(val: number | null | undefined): string {
   if (val == null || Number.isNaN(val)) return '—'
   const pct = val * 100
   return `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`
+}
+
+function bidPrevRatioNum(row: AuctionOpportunityItem): number {
+  if (!row.bid_amount || !row.previous_amount || row.previous_amount <= 0) return 0
+  return (row.bid_amount / row.previous_amount) * 100
+}
+
+function formatBidPrevRatio(row: AuctionOpportunityItem): string {
+  const ratio = bidPrevRatioNum(row)
+  return ratio > 0 ? `${ratio.toFixed(1)}%` : '—'
 }
 
 function formatTsTime(ts: number | null | undefined): string {
@@ -546,6 +759,31 @@ async function toggleStar(code: string, name: string) {
   }
 }
 
+async function loadTelemetry() {
+  try {
+    const res = await getHiThinkStatus()
+    telemetry.value = res.telemetry
+  } catch {
+    // Non-blocking
+  }
+}
+
+async function handleArchiveSync() {
+  archiving.value = true
+  try {
+    const res = await syncHiThinkArchive({
+      trade_date: selectedDate.value || undefined,
+      force: false
+    })
+    ElMessage.success(`已归档 ${res.archived?.length || 0} 项同花顺官方快照，历史查询将 0 消耗额度`)
+    await loadTelemetry()
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || '归档同步失败')
+  } finally {
+    archiving.value = false
+  }
+}
+
 async function loadLimitStats(force = false) {
   try {
     const res = await getOfficialLimitUpStats({
@@ -574,6 +812,7 @@ async function loadBoard(boardType: 'all' | 'org' | 'hot_money', force = false) 
     if (boardType === 'all') allItems.value = d?.stock_items || []
     else if (boardType === 'org') orgItems.value = d?.stock_items || []
     else hotMoneyGroups.value = d?.hot_money_items || []
+    void loadTelemetry()
   } catch (err: any) {
     const msg = err?.response?.data?.detail || '加载同花顺龙虎榜失败'
     ElMessage.error(msg)
@@ -599,6 +838,7 @@ async function loadAuction(page = 1, force = false) {
     auctionPage.value = d?.pagination?.page || page
     auctionTotal.value = d?.pagination?.total ?? null
     auctionHasNext.value = Boolean(d?.pagination?.has_next)
+    void loadTelemetry()
   } catch (err: any) {
     const msg = err?.response?.data?.detail || '加载集合竞价机会失败'
     ElMessage.error(msg)
@@ -609,7 +849,7 @@ async function loadAuction(page = 1, force = false) {
 
 async function openSeatDrawer(row: DragonTigerStockItem) {
   seatDrawerVisible.value = true
-  seatDrawerTitle.value = `${row.name} (${row.ticker}) 龙虎榜席位明细`
+  seatDrawerTitle.value = `${row.name} (${row.ticker}) 龙虎榜买卖席位明细`
   seatLoading.value = true
   seatEntries.value = []
   try {
@@ -697,7 +937,7 @@ onMounted(() => {
   }
 }
 
-.stats-strip {
+.kpi-strip {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -711,6 +951,11 @@ onMounted(() => {
     border: 1px solid #edf0f5;
     border-radius: 8px;
     font-size: 13px;
+
+    &--strong {
+      background: #fafcff;
+      border-color: #dbeafe;
+    }
 
     .stat-label {
       color: #6b7280;
@@ -729,8 +974,23 @@ onMounted(() => {
   padding: 8px 16px 16px;
 }
 
+.quick-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+
+  .filter-count {
+    margin-left: auto;
+    font-size: 12px;
+    color: #94a3b8;
+  }
+}
+
 .dt-table {
   width: 100%;
+  cursor: pointer;
 }
 
 .stock-cell {
@@ -767,7 +1027,7 @@ onMounted(() => {
 
 .hot-money-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
   gap: 12px;
 }
 
@@ -794,7 +1054,17 @@ onMounted(() => {
   .youzi-rows {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
+  }
+
+  .youzi-stock-block {
+    padding-bottom: 6px;
+    border-bottom: 1px dashed #f1f5f9;
+
+    &:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
   }
 
   .youzi-stock-row {
@@ -802,12 +1072,6 @@ onMounted(() => {
     align-items: center;
     justify-content: space-between;
     font-size: 12.5px;
-    padding: 4px 0;
-    border-bottom: 1px dashed #f1f5f9;
-
-    &:last-child {
-      border-bottom: none;
-    }
 
     .youzi-stock-left,
     .youzi-stock-right {
@@ -818,6 +1082,24 @@ onMounted(() => {
 
     .mini-pct {
       font-size: 12px;
+    }
+  }
+
+  .youzi-stock-sub {
+    margin-top: 3px;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 11.5px;
+    color: #64748b;
+
+    .youzi-reason {
+      color: #475569;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 240px;
     }
   }
 }
@@ -854,52 +1136,83 @@ onMounted(() => {
     align-items: center;
     justify-content: space-between;
     margin-bottom: 8px;
+
+    .seat-head-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
   }
 
-  .seat-metrics {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
+  .seat-reason {
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: #f8fafc;
+    color: #334155;
     font-size: 12.5px;
     margin-bottom: 10px;
-    color: #374151;
   }
 
-  .dept-list {
-    margin-top: 8px;
+  .seat-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 8px;
+    margin-bottom: 12px;
+
+    .seat-kpi-box {
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: #fafcff;
+      border: 1px solid #edf0f5;
+      font-size: 12px;
+      color: #64748b;
+
+      strong {
+        display: block;
+        margin-top: 3px;
+        font-size: 14px;
+      }
+    }
+  }
+
+  .dept-table-wrap {
+    margin-top: 10px;
 
     .dept-title {
       font-size: 12.5px;
       font-weight: 600;
-      margin-bottom: 4px;
+      margin-bottom: 6px;
+    }
+  }
+
+  .seat-sub-table {
+    width: 100%;
+  }
+
+  .dept-name-cell {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+
+    .dept-idx {
+      color: #9ca3af;
+      width: 24px;
+      flex-shrink: 0;
     }
 
-    .dept-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 12px;
-      color: #374151;
-      padding: 3px 0;
+    .dept-link-btn {
+      border: none;
+      background: none;
+      padding: 0;
+      text-align: left;
+      color: #1677ff;
+      font: inherit;
+      cursor: pointer;
 
-      .dept-idx {
-        color: #9ca3af;
-        width: 24px;
-        flex-shrink: 0;
-      }
-
-      .dept-link-btn {
-        border: none;
-        background: none;
-        padding: 0;
-        text-align: left;
-        color: #1677ff;
-        font: inherit;
-        cursor: pointer;
-
-        &:hover {
-          text-decoration: underline;
-        }
+      &:hover {
+        text-decoration: underline;
       }
     }
   }

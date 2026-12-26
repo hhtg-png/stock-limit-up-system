@@ -355,6 +355,178 @@ class HiThinkFinanceService:
             force=force,
         )
 
+    async def _fetch_eastmoney_lhb_seats(
+        self,
+        stock_code: str,
+        trade_date: str,
+    ) -> Dict[str, Any]:
+        """Fetch exact per-seat buy/sell/net amounts from Eastmoney (0 HiThink quota)."""
+        six = from_thscode(stock_code)
+        if len(six) != 6 or not trade_date:
+            return {"buy": [], "sell": []}
+
+        cache_key = f"em_lhb_seats|{six}|{trade_date}"
+        now_ts = time.monotonic()
+        if cache_key in self._cache:
+            expires_at, cached = self._cache[cache_key]
+            if now_ts < expires_at:
+                return cached
+
+        em_url = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+        flt = f'(SECURITY_CODE="{six}")(TRADE_DATE=\'{trade_date}\')'
+
+        async def _query(report_name: str, sort_col: str) -> List[Dict[str, Any]]:
+            params = {
+                "reportName": report_name,
+                "columns": "ALL",
+                "filter": flt,
+                "pageNumber": "1",
+                "pageSize": "50",
+                "sortTypes": "-1",
+                "sortColumns": sort_col,
+            }
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                r = await client.get(em_url, params=params, headers={"User-Agent": "Mozilla/5.0"})
+                r.raise_for_status()
+                payload = r.json()
+            return (payload.get("result") or {}).get("data") or []
+
+        try:
+            buy_rows, sell_rows = await asyncio.gather(
+                _query("RPT_BILLBOARD_DAILYDETAILSBUY", "BUY"),
+                _query("RPT_BILLBOARD_DAILYDETAILSSELL", "SELL"),
+            )
+            data = {"buy": buy_rows, "sell": sell_rows}
+            ttl = self.history_ttl_seconds if self._is_historical_date(trade_date) else 3600
+            self._put_memory_cache(cache_key, data, ttl)
+            return data
+        except Exception as exc:
+            logger.debug("Eastmoney LHB seat enrichment skipped ({}, {}): {}", six, trade_date, exc)
+            return {"buy": [], "sell": []}
+
+    @staticmethod
+    def _merge_lhb_seats(
+        entry: Dict[str, Any],
+        em_buy_rows: List[Dict[str, Any]],
+        em_sell_rows: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Fuse HiThink department_id with Eastmoney exact per-seat buy/sell/net yuan."""
+        is_3day = int(entry.get("range_days") or 1) == 3
+
+        def _pick_group(rows: List[Dict[str, Any]], sort_key: str) -> List[Dict[str, Any]]:
+            if not rows:
+                return []
+            grouped: Dict[str, List[Dict[str, Any]]] = {}
+            for r in rows:
+                exp = str(r.get("EXPLANATION") or "")
+                grouped.setdefault(exp, []).append(r)
+
+            chosen_exp = None
+            for exp in grouped:
+                exp_is_3day = ("连续三个交易日" in exp) or ("三日" in exp) or ("3个交易日" in exp)
+                if exp_is_3day == is_3day:
+                    chosen_exp = exp
+                    break
+            if chosen_exp is None:
+                chosen_exp = next(iter(grouped.keys()))
+
+            selected = list(grouped[chosen_exp])
+            selected.sort(key=lambda r: float(r.get(sort_key) or 0), reverse=True)
+            return selected[:5]
+
+        def _norm_name(name: str) -> str:
+            text = str(name or "").strip()
+            for token in ("股份有限公司", "有限责任公司", "证券营业部", "营业部"):
+                text = text.replace(token, "")
+            return text
+
+        def _attach_amounts(
+            ths_depts: List[Dict[str, Any]],
+            em_rows: List[Dict[str, Any]],
+        ) -> List[Dict[str, Any]]:
+            if not ths_depts:
+                return [
+                    {
+                        "name": str(r.get("OPERATEDEPT_NAME") or ""),
+                        "department_id": "THS59" if str(r.get("OPERATEDEPT_NAME") or "") == "机构专用" else "",
+                        "buy_value": float(r.get("BUY") or 0),
+                        "sell_value": float(r.get("SELL") or 0),
+                        "net_value": float(r.get("NET") or 0),
+                        "buy_ratio": r.get("TOTAL_BUYRIO"),
+                        "sell_ratio": r.get("TOTAL_SELLRIO"),
+                        "rise_prob_3day": r.get("RISE_PROBABILITY_3DAY"),
+                    }
+                    for r in em_rows
+                ]
+
+            used = set()
+            enriched = []
+            for idx, dep in enumerate(ths_depts):
+                dep_name = str(dep.get("name") or "")
+                dep_norm = _norm_name(dep_name)
+                matched = None
+                matched_idx = None
+
+                # Pass 1: exact name
+                for j, r in enumerate(em_rows):
+                    if j in used:
+                        continue
+                    if str(r.get("OPERATEDEPT_NAME") or "").strip() == dep_name:
+                        matched, matched_idx = r, j
+                        break
+
+                # Pass 2: normalized name match
+                if matched is None and dep_norm:
+                    for j, r in enumerate(em_rows):
+                        if j in used:
+                            continue
+                        em_norm = _norm_name(r.get("OPERATEDEPT_NAME") or "")
+                        if em_norm and (dep_norm in em_norm or em_norm in dep_norm):
+                            matched, matched_idx = r, j
+                            break
+
+                # Pass 3: positional fallback when lists align
+                if matched is None and idx < len(em_rows) and idx not in used:
+                    matched, matched_idx = em_rows[idx], idx
+
+                if matched is not None and matched_idx is not None:
+                    used.add(matched_idx)
+                    enriched.append(
+                        {
+                            **dep,
+                            "buy_value": float(matched.get("BUY") or 0),
+                            "sell_value": float(matched.get("SELL") or 0),
+                            "net_value": float(matched.get("NET") or 0),
+                            "buy_ratio": matched.get("TOTAL_BUYRIO"),
+                            "sell_ratio": matched.get("TOTAL_SELLRIO"),
+                            "rise_prob_3day": matched.get("RISE_PROBABILITY_3DAY"),
+                        }
+                    )
+                else:
+                    enriched.append({**dep})
+            return enriched
+
+        picked_buy = _pick_group(em_buy_rows, "BUY")
+        picked_sell = _pick_group(em_sell_rows, "SELL")
+        merged_buy = _attach_amounts(entry.get("buy_departments") or [], picked_buy)
+        merged_sell = _attach_amounts(entry.get("sell_departments") or [], picked_sell)
+
+        sample_em = (picked_buy or picked_sell or [None])[0]
+        buy_total = sum(float(d.get("buy_value") or 0) for d in merged_buy) if any("buy_value" in d for d in merged_buy) else None
+        sell_total = sum(float(d.get("sell_value") or 0) for d in merged_sell) if any("sell_value" in d for d in merged_sell) else None
+        net_total = (buy_total - sell_total) if (buy_total is not None and sell_total is not None) else None
+
+        return {
+            **entry,
+            "buy_departments": merged_buy,
+            "sell_departments": merged_sell,
+            "explanation": str(sample_em.get("EXPLANATION") or "") if sample_em else entry.get("explanation"),
+            "accum_amount": float(sample_em.get("ACCUM_AMOUNT") or 0) if (sample_em and sample_em.get("ACCUM_AMOUNT")) else None,
+            "buy_total": buy_total,
+            "sell_total": sell_total,
+            "net_total": net_total,
+        }
+
     async def get_stock_institution_detail(
         self,
         stock_code: str,
@@ -364,13 +536,25 @@ class HiThinkFinanceService:
         force: bool = False,
     ) -> Dict[str, Any]:
         thscode = to_thscode(stock_code)
-        return await self._request(
+        res = await self._request(
             "/api/a-share/special-data/dragon-tiger-stock-institution",
             {"thscode": thscode, "date": trade_date, "range_days": range_days},
             trade_date=trade_date,
             ttl_override=900,
             force=force,
         )
+        data = res.get("data") or {}
+        items = data.get("item") or []
+        resolved_date = str(data.get("trade_date") or trade_date or "")
+        if items and resolved_date:
+            em_seats = await self._fetch_eastmoney_lhb_seats(thscode, resolved_date)
+            if em_seats["buy"] or em_seats["sell"]:
+                merged_items = [
+                    self._merge_lhb_seats(entry, em_seats["buy"], em_seats["sell"])
+                    for entry in items
+                ]
+                return {**res, "data": {**data, "item": merged_items}}
+        return res
 
     async def get_department_classic_record(
         self,
@@ -541,12 +725,45 @@ class HiThinkFinanceService:
     ) -> Dict[str, Any]:
         if period not in ("hour", "day"):
             period = "hour"
-        return await self._request(
+        res = await self._request(
             "/api/a-share/special-data/skyrocket-list",
             {"period": period, "limit": min(max(limit, 1), 100)},
             ttl_override=300,
             force=force,
         )
+        data = res.get("data") or {}
+        raw_items = data.get("item") or []
+        tickers = [from_thscode(item.get("ticker") or item.get("thscode") or "") for item in raw_items]
+        quotes: Dict[str, Dict[str, Any]] = {}
+        try:
+            from app.data_collectors.tencent_api import tencent_api
+
+            valid_codes = [c for c in tickers if len(c) == 6]
+            if valid_codes:
+                quotes = await tencent_api.get_quotes_batch(valid_codes)
+        except Exception as exc:
+            logger.debug("Skyrocket live quote enrichment skipped: {}", exc)
+
+        enriched = []
+        for item, code in zip(raw_items, tickers):
+            q = quotes.get(code) or {}
+            raw_heat = item.get("heat")
+            try:
+                heat_num = float(raw_heat) if raw_heat not in (None, "") else None
+            except (TypeError, ValueError):
+                heat_num = None
+            enriched.append(
+                {
+                    **item,
+                    "ticker": code or item.get("ticker") or "",
+                    "heat": heat_num,
+                    "price": q.get("price"),
+                    "change_pct": q.get("change_pct"),
+                    "turnover_rate": q.get("turnover_rate"),
+                    "amount_wan": q.get("amount"),
+                }
+            )
+        return {**res, "data": {**data, "item": enriched}}
 
     async def get_hot_stock_rank_trend(
         self,

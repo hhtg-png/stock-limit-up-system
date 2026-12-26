@@ -45,12 +45,23 @@ export interface DragonTigerListData {
 export interface DragonTigerDepartment {
   department_id?: string
   name: string
+  buy_value?: number | null
+  sell_value?: number | null
+  net_value?: number | null
+  buy_ratio?: number | null
+  sell_ratio?: number | null
+  rise_prob_3day?: number | null
 }
 
 export interface DragonTigerStockInstitutionEntry {
   range_days: number
   start_date?: string
   end_date?: string
+  explanation?: string | null
+  accum_amount?: number | null
+  buy_total?: number | null
+  sell_total?: number | null
+  net_total?: number | null
   org_buy_value?: number | null
   org_sell_value?: number | null
   org_net_value?: number | null
@@ -78,7 +89,7 @@ export interface DepartmentHistoryItem {
   trade_date: string
   change_ratio?: number | null
   net_buy_amount?: number | null
-  rank_type?: string
+  rank_type?: string | number | null
 }
 
 export interface DepartmentDetailResponse {
@@ -161,9 +172,13 @@ export interface SkyrocketItem {
   ticker: string
   name: string
   rank: number
-  heat?: number | null
+  heat?: number | string | null
   rank_change?: number | null
   rank_trend?: string | null
+  price?: number | null
+  change_pct?: number | null
+  turnover_rate?: number | null
+  amount_wan?: number | null
 }
 
 export interface AnomalyItem {

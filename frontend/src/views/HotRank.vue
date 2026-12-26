@@ -283,8 +283,8 @@
         </div>
 
         <el-table :data="skyrocketItems" v-loading="skyrocketLoading" stripe size="small" class="hot-table">
-          <el-table-column prop="rank" label="飙升名次" width="90" sortable />
-          <el-table-column label="代码 / 名称" min-width="190">
+          <el-table-column prop="rank" label="飙升名次" width="88" sortable />
+          <el-table-column label="代码 / 名称" min-width="185">
             <template #default="{ row }">
               <div class="stock-cell">
                 <el-icon
@@ -300,7 +300,22 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column prop="rank_change" label="名次跃升" width="120" sortable align="right">
+          <el-table-column prop="price" label="最新价" width="84" sortable align="right">
+            <template #default="{ row }">
+              {{ row.price != null ? Number(row.price).toFixed(2) : '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column prop="change_pct" label="涨跌幅" width="94" sortable align="right">
+            <template #default="{ row }">
+              <span :class="changeClass(row.change_pct)">{{ formatPct(row.change_pct) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="turnover_rate" label="换手率" width="84" sortable align="right">
+            <template #default="{ row }">
+              {{ row.turnover_rate != null ? `${Number(row.turnover_rate).toFixed(2)}%` : '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column prop="rank_change" label="名次跃升" width="108" sortable align="right">
             <template #default="{ row }">
               <el-tag
                 v-if="row.rank_change != null && row.rank_change > 0"
@@ -316,14 +331,21 @@
               <span v-else class="muted">—</span>
             </template>
           </el-table-column>
-          <el-table-column prop="heat" label="官方热度" width="120" sortable align="right">
+          <el-table-column prop="heat" label="官方热度" width="108" sortable align="right">
             <template #default="{ row }">
-              {{ row.heat != null ? formatRawScore(row.heat) : '—' }}
+              {{ formatRawScore(row.heat) }}
             </template>
           </el-table-column>
-          <el-table-column prop="rank_trend" label="趋势" width="100" align="center">
+          <el-table-column prop="rank_trend" label="趋势" width="86" align="center">
             <template #default="{ row }">
-              <el-tag v-if="row.rank_trend" size="small" type="warning" effect="plain">{{ row.rank_trend }}</el-tag>
+              <el-tag
+                v-if="row.rank_trend"
+                size="small"
+                :type="trendTagType(row.rank_trend)"
+                effect="plain"
+              >
+                {{ formatTrendLabel(row.rank_trend) }}
+              </el-tag>
               <span v-else class="muted">—</span>
             </template>
           </el-table-column>
@@ -407,16 +429,14 @@
                   </div>
                   <div v-if="formatChain(t.propagation_chain).length > 0" class="topic-chain">
                     <span class="chain-label">传导链：</span>
-                    <el-tag
-                      v-for="(node, cIdx) in formatChain(t.propagation_chain)"
-                      :key="cIdx"
-                      size="small"
-                      type="primary"
-                      effect="plain"
-                    >
-                      {{ node }}
-                    </el-tag>
+                    <template v-for="(node, cIdx) in formatChain(t.propagation_chain)" :key="cIdx">
+                      <span v-if="cIdx > 0" class="chain-arrow">→</span>
+                      <el-tag size="small" type="primary" effect="plain">
+                        {{ node }}
+                      </el-tag>
+                    </template>
                   </div>
+                  <div v-if="t.source_updated_at" class="topic-time">更新 {{ t.source_updated_at }}</div>
                 </div>
               </div>
             </div>
@@ -442,7 +462,27 @@
                 <div v-for="f in flashItems" :key="f.id || f.seq" class="flash-row">
                   <div class="flash-time">{{ formatFlashMs(f.create_time_ms || f.update_time_ms) }}</div>
                   <div class="flash-content">
-                    <div class="flash-title">{{ f.title }}</div>
+                    <div class="flash-title-row">
+                      <a
+                        v-if="f.encoded_url"
+                        :href="f.encoded_url"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="flash-title flash-title-link"
+                      >
+                        {{ f.title }}
+                      </a>
+                      <span v-else class="flash-title">{{ f.title }}</span>
+                      <el-tag
+                        v-for="(tg, tIdx) in formatFlashTags(f.tags)"
+                        :key="tIdx"
+                        size="small"
+                        type="info"
+                        effect="plain"
+                      >
+                        {{ tg }}
+                      </el-tag>
+                    </div>
                     <p v-if="f.summary && f.summary !== f.title" class="flash-summary">{{ f.summary }}</p>
                   </div>
                 </div>
@@ -749,9 +789,35 @@ const consensusClass = (val: number) => {
   return ''
 }
 
-const formatRawScore = (val: number) => {
-  if (val >= 10000) return `${(val / 10000).toFixed(1)}万`
-  return val.toFixed(0)
+const formatRawScore = (val: number | string | null | undefined) => {
+  if (val == null || val === '') return '—'
+  const num = Number(val)
+  if (Number.isNaN(num)) return String(val)
+  if (num >= 10000) return `${(num / 10000).toFixed(1)}万`
+  return num >= 100 ? num.toFixed(1) : num.toFixed(0)
+}
+
+const formatTrendLabel = (trend?: string | null) => {
+  const t = String(trend || '').toLowerCase()
+  if (t === 'up' || t === 'rise') return '上升'
+  if (t === 'down' || t === 'fall') return '下降'
+  if (t === 'flat' || t === 'equal') return '持平'
+  return trend || '—'
+}
+
+const trendTagType = (trend?: string | null): 'danger' | 'success' | 'info' => {
+  const t = String(trend || '').toLowerCase()
+  if (t === 'up' || t === 'rise') return 'danger'
+  if (t === 'down' || t === 'fall') return 'success'
+  return 'info'
+}
+
+const formatFlashTags = (tags?: ({ name?: string } | string)[]): string[] => {
+  if (!Array.isArray(tags)) return []
+  return tags
+    .map(t => (typeof t === 'string' ? t : t?.name || ''))
+    .filter(Boolean)
+    .slice(0, 3)
 }
 
 const formatSourceTooltip = (row: HotRankStockItem) => {
@@ -1475,6 +1541,17 @@ onUnmounted(() => {
       font-size: 12px;
       color: #64748b;
     }
+
+    .chain-arrow {
+      font-size: 12px;
+      color: #94a3b8;
+    }
+  }
+
+  .topic-time {
+    margin-top: 5px;
+    font-size: 11px;
+    color: #94a3b8;
   }
 }
 
@@ -1515,11 +1592,27 @@ onUnmounted(() => {
     min-width: 0;
   }
 
+  .flash-title-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
   .flash-title {
     font-size: 13px;
     font-weight: 600;
     color: #111827;
     line-height: 1.45;
+  }
+
+  .flash-title-link {
+    text-decoration: none;
+
+    &:hover {
+      color: #1677ff;
+      text-decoration: underline;
+    }
   }
 
   .flash-summary {
