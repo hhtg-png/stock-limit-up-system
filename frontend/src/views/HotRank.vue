@@ -72,10 +72,12 @@
 
     <!-- 主内容卡片 -->
     <div class="main-card">
-      <el-tabs v-model="activeTab" class="rank-tabs">
+      <el-tabs v-model="activeTab" class="rank-tabs" @tab-change="handleHotTabChange">
         <el-tab-pane label="综合热度榜" name="all" />
         <el-tab-pane :label="`多榜共振 (${resonanceCount})`" name="resonance" />
         <el-tab-pane :label="`榜单分歧 (${divergenceCount})`" name="divergence" />
+        <el-tab-pane label="官方飙升榜" name="skyrocket" />
+        <el-tab-pane label="异动与快讯雷达" name="radar" />
         <el-tab-pane :label="`概念板块 (${concepts.length})`" name="concepts" />
         <el-tab-pane label="分榜明细" name="single" />
         <el-tab-pane label="说明" name="guide" />
@@ -267,6 +269,189 @@
         </el-table>
       </template>
 
+      <!-- 官方飙升榜 Tab -->
+      <template v-else-if="activeTab === 'skyrocket'">
+        <div class="radar-toolbar" v-loading="skyrocketLoading">
+          <el-radio-group v-model="skyrocketPeriod" size="small" @change="loadSkyrocket(false)">
+            <el-radio-button value="hour">1小时飙升榜</el-radio-button>
+            <el-radio-button value="day">日内飙升榜</el-radio-button>
+          </el-radio-group>
+          <el-tag size="small" type="primary" effect="plain">同花顺官方热股飙升接口</el-tag>
+          <el-button size="small" :icon="Refresh" :loading="skyrocketLoading" @click="loadSkyrocket(true)">
+            刷新飙升榜
+          </el-button>
+        </div>
+
+        <el-table :data="skyrocketItems" v-loading="skyrocketLoading" stripe size="small" class="hot-table">
+          <el-table-column prop="rank" label="飙升名次" width="90" sortable />
+          <el-table-column label="代码 / 名称" min-width="190">
+            <template #default="{ row }">
+              <div class="stock-cell">
+                <el-icon
+                  class="star-btn"
+                  :class="{ starred: watchlistStore.has(row.ticker) }"
+                  @click.stop="toggleStar(row.ticker, row.name)"
+                >
+                  <StarFilled v-if="watchlistStore.has(row.ticker)" />
+                  <Star v-else />
+                </el-icon>
+                <a class="stock-code-link" @click="goStockDetail(row.ticker)">{{ row.ticker }}</a>
+                <span class="stock-name">{{ row.name }}</span>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="rank_change" label="名次跃升" width="120" sortable align="right">
+            <template #default="{ row }">
+              <el-tag
+                v-if="row.rank_change != null && row.rank_change > 0"
+                size="small"
+                type="danger"
+                effect="light"
+              >
+                ↑ +{{ row.rank_change }}
+              </el-tag>
+              <span v-else-if="row.rank_change != null" :class="changeClass(row.rank_change)">
+                {{ row.rank_change }}
+              </span>
+              <span v-else class="muted">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="heat" label="官方热度" width="120" sortable align="right">
+            <template #default="{ row }">
+              {{ row.heat != null ? formatRawScore(row.heat) : '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column prop="rank_trend" label="趋势" width="100" align="center">
+            <template #default="{ row }">
+              <el-tag v-if="row.rank_trend" size="small" type="warning" effect="plain">{{ row.rank_trend }}</el-tag>
+              <span v-else class="muted">—</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </template>
+
+      <!-- 异动与快讯雷达 Tab -->
+      <template v-else-if="activeTab === 'radar'">
+        <div class="radar-grid">
+          <!-- 左列：盘中异动 + 热门深度专题 -->
+          <div class="radar-col">
+            <div class="radar-section" v-loading="anomalyLoading">
+              <div class="radar-sec-head">
+                <h4>盘中个股异动原因</h4>
+                <el-button size="small" link type="primary" @click="loadAnomalies(true)">刷新</el-button>
+              </div>
+              <div class="radar-pills">
+                <el-button
+                  v-for="tag in anomalyTagOptions"
+                  :key="tag.code"
+                  size="small"
+                  :type="selectedAnomalyTag === tag.code ? 'primary' : 'default'"
+                  :plain="selectedAnomalyTag !== tag.code"
+                  @click="selectAnomalyTag(tag.code)"
+                >
+                  {{ tag.label }}
+                </el-button>
+              </div>
+              <el-alert
+                v-if="!anomaliesAvailable"
+                type="info"
+                :closable="false"
+                :title="anomaliesNotice || '当前非盘中或今日官方异动快照尚未生成'"
+                style="margin-top: 8px"
+              />
+              <el-empty v-else-if="!anomalyLoading && anomalyItems.length === 0" description="暂无符合条件的异动记录" :image-size="60" />
+              <div v-else class="anomaly-feed">
+                <div v-for="(item, idx) in anomalyItems" :key="`${item.thscode}-${idx}`" class="anomaly-row">
+                  <div class="anomaly-row-head">
+                    <a class="stock-code-link" @click="goStockDetail(extractTicker(item.thscode))">
+                      {{ extractTicker(item.thscode) }}
+                    </a>
+                    <span class="stock-name">{{ item.stock_name }}</span>
+                    <el-tag v-if="item.tag_name" size="small" type="danger" effect="light">{{ item.tag_name }}</el-tag>
+                    <el-tag
+                      v-for="kw in (item.keyword_list || []).slice(0, 3)"
+                      :key="kw"
+                      size="small"
+                      type="info"
+                      effect="plain"
+                    >
+                      {{ kw }}
+                    </el-tag>
+                  </div>
+                  <p class="anomaly-desc">{{ item.analysis_content }}</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="radar-section" v-loading="topicsLoading">
+              <div class="radar-sec-head">
+                <h4>热门深度专题（事件传导链）</h4>
+                <el-button size="small" link type="primary" @click="loadTopics(true)">刷新</el-button>
+              </div>
+              <div v-if="hotTopics.length === 0 && !topicsLoading" class="muted">暂无专题数据</div>
+              <div v-else class="topic-list">
+                <div v-for="t in hotTopics" :key="t.id" class="topic-card">
+                  <div class="topic-head">
+                    <el-tag v-if="t.important_flag" size="small" type="danger" effect="dark">重磅</el-tag>
+                    <el-tag v-if="t.pin_label" size="small" type="warning" effect="plain">{{ t.pin_label }}</el-tag>
+                    <a
+                      v-if="t.url"
+                      :href="t.url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="topic-title"
+                    >
+                      {{ t.title }}
+                    </a>
+                    <span v-else class="topic-title">{{ t.title }}</span>
+                  </div>
+                  <div v-if="formatChain(t.propagation_chain).length > 0" class="topic-chain">
+                    <span class="chain-label">传导链：</span>
+                    <el-tag
+                      v-for="(node, cIdx) in formatChain(t.propagation_chain)"
+                      :key="cIdx"
+                      size="small"
+                      type="primary"
+                      effect="plain"
+                    >
+                      {{ node }}
+                    </el-tag>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 右列：7x24 实时快讯 -->
+          <div class="radar-col">
+            <div class="radar-section flash-section" v-loading="flashLoading">
+              <div class="radar-sec-head">
+                <h4>7×24 实时快讯</h4>
+                <div class="flash-controls">
+                  <el-radio-group v-model="flashTagId" size="small" @change="loadFlash(false)">
+                    <el-radio-button :value="21103">A股</el-radio-button>
+                    <el-radio-button :value="21111">异动</el-radio-button>
+                    <el-radio-button :value="34843">公告</el-radio-button>
+                    <el-radio-button :value="21105">港股</el-radio-button>
+                    <el-radio-button :value="21107">美股</el-radio-button>
+                  </el-radio-group>
+                  <el-button size="small" link type="primary" @click="loadFlash(true)">刷新</el-button>
+                </div>
+              </div>
+              <div class="flash-feed">
+                <div v-for="f in flashItems" :key="f.id || f.seq" class="flash-row">
+                  <div class="flash-time">{{ formatFlashMs(f.create_time_ms || f.update_time_ms) }}</div>
+                  <div class="flash-content">
+                    <div class="flash-title">{{ f.title }}</div>
+                    <p v-if="f.summary && f.summary !== f.title" class="flash-summary">{{ f.summary }}</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
+
       <!-- 概念板块 Tab -->
       <template v-else-if="activeTab === 'concepts'">
         <el-table :data="concepts" stripe size="small" class="hot-table">
@@ -399,8 +584,11 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Download, Refresh, Search, Star, StarFilled } from '@element-plus/icons-vue'
+import dayjs from 'dayjs'
+import { getAnomalyList, getHotTopics, getNewsFlash, getSkyrocketList } from '@/api/dragon-tiger'
 import { getHotRankSummary } from '@/api/hot-rank'
 import { useWatchlistStore } from '@/stores/watchlist'
+import type { AnomalyItem, HotTopicItem, NewsFlashItem, SkyrocketItem } from '@/types/dragon-tiger'
 import type {
   HotRankConceptItem,
   HotRankKpi,
@@ -415,7 +603,31 @@ const watchlistStore = useWatchlistStore()
 
 const loading = ref(false)
 const generatedAt = ref('')
-const activeTab = ref<'all' | 'resonance' | 'divergence' | 'concepts' | 'single' | 'guide'>('all')
+const activeTab = ref<'all' | 'resonance' | 'divergence' | 'skyrocket' | 'radar' | 'concepts' | 'single' | 'guide'>('all')
+const skyrocketLoading = ref(false)
+const skyrocketPeriod = ref<'hour' | 'day'>('hour')
+const skyrocketItems = ref<SkyrocketItem[]>([])
+
+const anomalyLoading = ref(false)
+const selectedAnomalyTag = ref('')
+const anomalyItems = ref<AnomalyItem[]>([])
+const anomaliesAvailable = ref(true)
+const anomaliesNotice = ref('')
+const anomalyTagOptions = [
+  { code: '', label: '全部异动' },
+  { code: 'LIMIT_UP', label: '涨停' },
+  { code: 'RAPID_RALLY', label: '快速拉升' },
+  { code: 'SHARP_RISE', label: '大涨' },
+  { code: 'SHARP_FALL', label: '大跌' },
+  { code: 'LIMIT_DOWN', label: '跌停' }
+]
+
+const flashLoading = ref(false)
+const flashTagId = ref(21103)
+const flashItems = ref<NewsFlashItem[]>([])
+
+const topicsLoading = ref(false)
+const hotTopics = ref<HotTopicItem[]>([])
 const activeSingleSource = ref<HotRankSourceKey>('ths_24h')
 const searchKeyword = ref('')
 const quickFilter = ref<'all' | 'limit_up' | 'up' | 'down' | 'resonance'>('all')
@@ -632,6 +844,90 @@ const loadData = async (force = false) => {
 const toggleAutoRefresh = () => {
   autoRefresh.value = !autoRefresh.value
   if (autoRefresh.value) countdownSeconds.value = 300
+}
+
+const extractTicker = (thscode: string) => String(thscode || '').split('.')[0]
+
+const formatFlashMs = (ms?: number) => {
+  if (!ms) return '—'
+  return dayjs(ms).format('HH:mm:ss')
+}
+
+const formatChain = (chain?: string[] | string): string[] => {
+  if (!chain) return []
+  if (Array.isArray(chain)) return chain.filter(Boolean)
+  return String(chain)
+    .split(/[→\->,，、]+/)
+    .map(s => s.trim())
+    .filter(Boolean)
+}
+
+const loadSkyrocket = async (force = false) => {
+  skyrocketLoading.value = true
+  try {
+    const res = await getSkyrocketList({ period: skyrocketPeriod.value, limit: 50, force })
+    skyrocketItems.value = res.data?.item || []
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || '加载官方飙升榜失败')
+  } finally {
+    skyrocketLoading.value = false
+  }
+}
+
+const loadAnomalies = async (force = false) => {
+  anomalyLoading.value = true
+  try {
+    const res = await getAnomalyList({
+      tag_codes: selectedAnomalyTag.value || undefined,
+      force
+    })
+    anomalyItems.value = res.data?.item || []
+    anomaliesAvailable.value = res.data?.available !== false
+    anomaliesNotice.value = res.data?.notice || ''
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || '加载盘中异动失败')
+  } finally {
+    anomalyLoading.value = false
+  }
+}
+
+const selectAnomalyTag = (code: string) => {
+  selectedAnomalyTag.value = code
+  void loadAnomalies(false)
+}
+
+const loadFlash = async (force = false) => {
+  flashLoading.value = true
+  try {
+    const res = await getNewsFlash({ tag_id: flashTagId.value, seq: '0', force })
+    flashItems.value = res.data?.items || []
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || '加载实时快讯失败')
+  } finally {
+    flashLoading.value = false
+  }
+}
+
+const loadTopics = async (force = false) => {
+  topicsLoading.value = true
+  try {
+    const res = await getHotTopics({ limit: 10, important_only: false, force })
+    hotTopics.value = res.data?.items || []
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || '加载热门专题失败')
+  } finally {
+    topicsLoading.value = false
+  }
+}
+
+const handleHotTabChange = (name: string | number) => {
+  if (name === 'skyrocket' && skyrocketItems.value.length === 0) {
+    void loadSkyrocket(false)
+  } else if (name === 'radar') {
+    if (anomalyItems.value.length === 0 && anomaliesAvailable.value) void loadAnomalies(false)
+    if (flashItems.value.length === 0) void loadFlash(false)
+    if (hotTopics.value.length === 0) void loadTopics(false)
+  }
 }
 
 onMounted(() => {
@@ -1050,6 +1346,187 @@ onUnmounted(() => {
 
   .filter-toolbar .search-input {
     width: 100%;
+  }
+
+  .radar-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.radar-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.radar-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 14px;
+}
+
+.radar-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.radar-section {
+  border: 1px solid #edf0f5;
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: #fafcff;
+
+  .radar-sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+
+    h4 {
+      margin: 0;
+      font-size: 14px;
+      color: #111827;
+    }
+  }
+}
+
+.radar-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.anomaly-feed {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.anomaly-row {
+  background: #fff;
+  border: 1px solid #e5eaf3;
+  border-radius: 6px;
+  padding: 8px 10px;
+
+  .anomaly-row-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+
+  .anomaly-desc {
+    margin: 0;
+    font-size: 12.5px;
+    color: #374151;
+    line-height: 1.5;
+  }
+}
+
+.topic-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.topic-card {
+  background: #fff;
+  border: 1px solid #e5eaf3;
+  border-radius: 6px;
+  padding: 8px 10px;
+
+  .topic-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .topic-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: #111827;
+    text-decoration: none;
+
+    &:hover {
+      color: #1677ff;
+      text-decoration: underline;
+    }
+  }
+
+  .topic-chain {
+    margin-top: 6px;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+
+    .chain-label {
+      font-size: 12px;
+      color: #64748b;
+    }
+  }
+}
+
+.flash-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.flash-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 760px;
+  overflow-y: auto;
+}
+
+.flash-row {
+  display: flex;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px dashed #e2e8f0;
+
+  &:last-child {
+    border-bottom: none;
+  }
+
+  .flash-time {
+    flex-shrink: 0;
+    font-size: 12px;
+    color: #64748b;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    width: 58px;
+  }
+
+  .flash-content {
+    min-width: 0;
+  }
+
+  .flash-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: #111827;
+    line-height: 1.45;
+  }
+
+  .flash-summary {
+    margin: 3px 0 0;
+    font-size: 12px;
+    color: #475569;
+    line-height: 1.5;
   }
 }
 </style>

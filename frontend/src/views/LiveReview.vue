@@ -172,7 +172,18 @@
             <!-- 个股点评 -->
             <el-card v-if="activeItem.stocks.length > 0" shadow="never" class="section-card">
               <template #header>
-                <div class="card-title">🎯 重点个股点评 ({{ activeItem.stocks.length }})</div>
+                <div class="card-header-flex">
+                  <div class="card-title">🎯 重点个股点评 ({{ activeItem.stocks.length }})</div>
+                  <el-button
+                    size="small"
+                    type="primary"
+                    plain
+                    :loading="checkingNextDay"
+                    @click="handleCheckNextDay"
+                  >
+                    次日行情验证
+                  </el-button>
+                </div>
               </template>
               <el-table :data="activeItem.stocks" size="small" stripe>
                 <el-table-column prop="name" label="个股" width="180">
@@ -204,6 +215,28 @@
                     <el-tag :type="attitudeTagType(row.attitude)" size="small">
                       {{ row.attitude || '中性' }}
                     </el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column v-if="hasNextDayResults" label="次日实盘验证" width="145" align="right">
+                  <template #default="{ row }">
+                    <template v-if="row.code && nextDayResults[row.code]">
+                      <div v-if="nextDayResults[row.code].status === 'verified'" class="verify-cell">
+                        <span :class="verifyPctClass(nextDayResults[row.code].next_change_pct)">
+                          {{ formatVerifyPct(nextDayResults[row.code].next_change_pct) }}
+                        </span>
+                        <el-tag
+                          v-if="nextDayResults[row.code].is_limit_up"
+                          size="small"
+                          type="danger"
+                          effect="dark"
+                        >
+                          涨停
+                        </el-tag>
+                        <span class="verify-date">{{ nextDayResults[row.code].next_trade_date?.slice(5) }}</span>
+                      </div>
+                      <span v-else class="muted">待开盘</span>
+                    </template>
+                    <span v-else class="muted">—</span>
                   </template>
                 </el-table-column>
                 <el-table-column prop="summary" label="点评要点" />
@@ -246,12 +279,17 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { CopyDocument, Refresh, Search, Star, StarFilled } from '@element-plus/icons-vue'
 import dayjs from 'dayjs'
-import { getLiveReviewAnchors, getLiveReviewList } from '@/api/live-reviews'
+import {
+  checkLiveReviewNextDay,
+  getLiveReviewAnchors,
+  getLiveReviewList,
+  type LiveReviewNextDayResult
+} from '@/api/live-reviews'
 import { useWatchlistStore } from '@/stores/watchlist'
 import type { LiveReviewAnchorStat, LiveReviewItem } from '@/types/live-review'
 
@@ -266,6 +304,38 @@ const items = ref<LiveReviewItem[]>([])
 const totalCount = ref(0)
 const activeItem = ref<LiveReviewItem | null>(null)
 const viewMode = ref<'structured' | 'markdown'>('structured')
+const checkingNextDay = ref(false)
+const nextDayResults = ref<Record<string, LiveReviewNextDayResult>>({})
+const hasNextDayResults = computed(() => Object.keys(nextDayResults.value).length > 0)
+
+const formatVerifyPct = (val?: number | null) => {
+  if (val == null || Number.isNaN(val)) return '—'
+  return `${val > 0 ? '+' : ''}${val.toFixed(2)}%`
+}
+
+const verifyPctClass = (val?: number | null) => {
+  if (val == null || val === 0) return 'muted'
+  return val > 0 ? 'verify-up' : 'verify-down'
+}
+
+const handleCheckNextDay = async () => {
+  if (!activeItem.value) return
+  checkingNextDay.value = true
+  try {
+    const res = await checkLiveReviewNextDay(activeItem.value.live_date, activeItem.value.anchor_name)
+    nextDayResults.value = res.results || {}
+    const count = Object.keys(nextDayResults.value).length
+    if (count === 0) {
+      ElMessage.info('本期点评个股未包含 6 位股票代码，无法自动匹配行情')
+    } else {
+      ElMessage.success(`已完成 ${count} 只个股的次日实盘验证`)
+    }
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || '次日行情验证失败')
+  } finally {
+    checkingNextDay.value = false
+  }
+}
 
 const formatDateTime = (val?: string | null) => {
   if (!val) return ''
@@ -340,6 +410,7 @@ const handleAnchorChange = () => {
 
 const selectItem = (item: LiveReviewItem) => {
   activeItem.value = item
+  nextDayResults.value = {}
 }
 
 const goStock = (code: string) => {
@@ -588,11 +659,45 @@ onMounted(() => {
 .section-card {
   border-radius: 8px;
 
+  .card-header-flex {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
   .card-title {
     font-size: 14px;
     font-weight: 600;
     color: #1f2937;
   }
+}
+
+.verify-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
+.verify-up {
+  color: #ef4444;
+  font-weight: 600;
+}
+
+.verify-down {
+  color: #10b981;
+  font-weight: 600;
+}
+
+.verify-date {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.muted {
+  color: #94a3b8;
+  font-size: 12px;
 }
 
 .risk-card {

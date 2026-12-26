@@ -388,6 +388,35 @@ class DataScheduler:
             max_instances=1, coalesce=True, replace_existing=True, misfire_grace_time=120,
         )
 
+        # 同花顺官方数据定时归档（工作日关键节点：09:26 竞价、15:10 涨停统计、17:40 龙虎榜）
+        self.scheduler.add_job(
+            self._archive_hithink_auction,
+            CronTrigger(day_of_week="mon-fri", hour=9, minute=26, timezone=CN_TZ),
+            id="hithink_archive_auction",
+            name="同花顺竞价机会日档",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=600,
+        )
+        self.scheduler.add_job(
+            self._archive_hithink_limit_stats,
+            CronTrigger(day_of_week="mon-fri", hour=15, minute=10, timezone=CN_TZ),
+            id="hithink_archive_limit_stats",
+            name="同花顺涨停统计日档",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=900,
+        )
+        self.scheduler.add_job(
+            self._archive_hithink_lhb,
+            CronTrigger(day_of_week="mon-fri", hour=17, minute=40, timezone=CN_TZ),
+            id="hithink_archive_lhb",
+            name="同花顺龙虎榜日档",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=1800,
+        )
+
         self.scheduler.add_job(
             self._run_after_close_catchup,
             DateTrigger(
@@ -2312,6 +2341,52 @@ class DataScheduler:
         except Exception as e:
             logger.error(f"Market review repair error: {e}")
             raise
+
+
+    async def _archive_hithink_auction(self):
+        """09:26 归档同花顺官方集合竞价机会快照"""
+        try:
+            from app.services.hithink_finance_service import hithink_finance_service
+            if not hithink_finance_service.is_configured():
+                return
+            res = await hithink_finance_service.archive_daily_checkpoints(
+                include_auction=True,
+                include_lhb=False,
+                include_limit_stats=False,
+            )
+            logger.info("HiThink auction archive finished: {}", res.get("archived"))
+        except Exception as e:
+            logger.warning(f"HiThink auction archive error: {e}")
+
+    async def _archive_hithink_limit_stats(self):
+        """15:10 归档同花顺官方涨停强度与连板晋级统计"""
+        try:
+            from app.services.hithink_finance_service import hithink_finance_service
+            if not hithink_finance_service.is_configured():
+                return
+            res = await hithink_finance_service.archive_daily_checkpoints(
+                include_auction=False,
+                include_lhb=False,
+                include_limit_stats=True,
+            )
+            logger.info("HiThink limit-stats archive finished: {}", res.get("archived"))
+        except Exception as e:
+            logger.warning(f"HiThink limit-stats archive error: {e}")
+
+    async def _archive_hithink_lhb(self):
+        """17:40 归档同花顺官方龙虎榜（全部/机构/游资）"""
+        try:
+            from app.services.hithink_finance_service import hithink_finance_service
+            if not hithink_finance_service.is_configured():
+                return
+            res = await hithink_finance_service.archive_daily_checkpoints(
+                include_auction=False,
+                include_lhb=True,
+                include_limit_stats=False,
+            )
+            logger.info("HiThink LHB archive finished: {}", res.get("archived"))
+        except Exception as e:
+            logger.warning(f"HiThink LHB archive error: {e}")
 
 
 # 全局调度器实例

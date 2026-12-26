@@ -43,3 +43,30 @@ export async function getLatestLiveReview(
   })
   return data
 }
+
+export interface LiveReviewNextDayResult {
+  stock_code: string
+  status: 'verified' | 'pending'
+  same_day_change_pct?: number | null
+  next_trade_date?: string | null
+  next_change_pct?: number | null
+  next_close?: number | null
+  next_high?: number | null
+  next_low?: number | null
+  is_limit_up?: boolean
+}
+
+export async function checkLiveReviewNextDay(
+  liveDate: string,
+  anchorName = '陆家嘴徐哥'
+): Promise<{
+  live_date: string
+  anchor_name: string
+  checked_count?: number
+  results: Record<string, LiveReviewNextDayResult>
+}> {
+  const { data } = await api.get(`/live-reviews/${liveDate}/next-day-check`, {
+    params: { anchor_name: anchorName }
+  })
+  return data
+}

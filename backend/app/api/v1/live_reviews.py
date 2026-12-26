@@ -1,11 +1,14 @@
 """Live stream review summary API."""
+import asyncio
+import re
 from datetime import date, datetime
-from typing import Optional
+from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.market import _fetch_kline_from_em, _normalize_symbol
 from app.config import settings
 from app.database import get_db
 from app.models.live_review import LiveStreamSummary
@@ -141,6 +144,94 @@ async def list_summaries(
     return {
         "total": total,
         "items": [_serialize_summary(row).model_dump(mode="json") for row in rows],
+    }
+
+
+@router.get("/{live_date}/next-day-check", summary="验证直播复盘中提及个股的次日表现")
+async def check_live_review_next_day(
+    live_date: date,
+    anchor_name: str = Query("陆家嘴徐哥", description="主播名称"),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = select(LiveStreamSummary).where(
+        LiveStreamSummary.anchor_name == anchor_name.strip(),
+        LiveStreamSummary.live_date == live_date,
+    )
+    row = (await db.execute(stmt)).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Live stream summary not found")
+
+    raw_stocks = row.stocks_json or []
+    targets: List[Dict[str, str]] = []
+    seen = set()
+    for item in raw_stocks:
+        if not isinstance(item, dict):
+            continue
+        raw_code = str(item.get("code") or item.get("stock_code") or "").strip()
+        m = re.search(r"(\d{6})", raw_code)
+        if not m:
+            continue
+        code = m.group(1)
+        if code in seen:
+            continue
+        seen.add(code)
+        targets.append({
+            "stock_code": code,
+            "stock_name": str(item.get("name") or item.get("stock_name") or ""),
+        })
+
+    if not targets:
+        return {"live_date": live_date.isoformat(), "anchor_name": anchor_name.strip(), "results": {}}
+
+    sem = asyncio.Semaphore(4)
+
+    async def _check_one(target: Dict[str, str]):
+        code = target["stock_code"]
+        _, market, _ = _normalize_symbol(code)
+        async with sem:
+            try:
+                klines = await _fetch_kline_from_em(code, market, "day", 30, stock_name=target["stock_name"] or None)
+            except Exception:
+                klines = []
+        next_point = None
+        same_point = None
+        for pt in klines:
+            pt_date = pt.get("date")
+            if not isinstance(pt_date, date):
+                continue
+            if pt_date == live_date:
+                same_point = pt
+            elif pt_date > live_date and next_point is None:
+                next_point = pt
+        if next_point is None:
+            return code, {
+                "stock_code": code,
+                "status": "pending",
+                "same_day_change_pct": same_point.get("change_pct") if same_point else None,
+                "next_trade_date": None,
+                "next_change_pct": None,
+                "next_close": None,
+                "is_limit_up": False,
+            }
+        return code, {
+            "stock_code": code,
+            "status": "verified",
+            "same_day_change_pct": same_point.get("change_pct") if same_point else None,
+            "next_trade_date": next_point["date"].isoformat(),
+            "next_change_pct": next_point.get("change_pct"),
+            "next_close": next_point.get("close"),
+            "next_high": next_point.get("high"),
+            "next_low": next_point.get("low"),
+            "is_limit_up": bool(next_point.get("is_limit_up")),
+        }
+
+    pairs = await asyncio.gather(*[_check_one(t) for t in targets])
+    results = {code: info for code, info in pairs}
+    return {
+        "live_date": live_date.isoformat(),
+        "anchor_name": anchor_name.strip(),
+        "checked_count": len(results),
+        "results": results,
     }
 
 

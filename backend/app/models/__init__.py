@@ -1,6 +1,7 @@
 """Models package."""
 
 from .big_order import BigOrder  # noqa: F401
+from .hithink_archive import HiThinkDailyArchive  # noqa: F401
 from .dynamic_group import (  # noqa: F401
     DynamicGroup, DynamicGroupVersion, DynamicGroupMember, DynamicGroupEvent,
     DynamicGroupSelection, DynamicGroupSelectionItem, DynamicGroupIntradayPoint, DynamicGroupSampleClaim,
@@ -58,6 +59,7 @@ __all__ = [
     "DynamicGroup", "DynamicGroupVersion", "DynamicGroupMember", "DynamicGroupEvent",
     "DynamicGroupSelection", "DynamicGroupSelectionItem", "DynamicGroupIntradayPoint", "DynamicGroupSampleClaim",
     "BigOrder",
+    "HiThinkDailyArchive",
     "CrawlerTask",
     "DailyAnalysisRecord",
     "DailyStatistics",

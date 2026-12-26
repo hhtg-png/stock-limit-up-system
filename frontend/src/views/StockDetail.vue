@@ -49,6 +49,7 @@
       <a href="#stock-trading">盘口</a>
       <a href="#stock-timeline">时间线</a>
       <a href="#stock-core">数据</a>
+      <a href="#stock-intel">情报</a>
     </nav>
 
     <section class="detail-workbench">
@@ -180,6 +181,8 @@
         </div>
       </div>
     </section>
+
+    <StockIntelPanel :stock-code="stockCode" />
   </div>
 </template>
 
@@ -193,6 +196,7 @@ import { getLimitUpDetail } from '@/api/limit-up'
 import { getOrderBook, getBigOrders, getTimeline, getKline, getCompareSeries, searchStocks } from '@/api/market'
 import { getHotRankSummary } from '@/api/hot-rank'
 import { getLiveReviewList } from '@/api/live-reviews'
+import StockIntelPanel from '@/components/StockIntelPanel.vue'
 import { useConfigStore } from '@/stores/config'
 import { useWatchlistStore } from '@/stores/watchlist'
 import type { LimitUpDetail, LimitUpStatusChange } from '@/types/limit-up'

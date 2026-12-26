@@ -1,16 +1,36 @@
-"""Client and quota-saving cache for HiThink official Financial-API (fuyao.aicubes.cn)."""
+"""Client, SQLite archival layer, and quota-saving cache for HiThink official Financial-API."""
 from __future__ import annotations
 
 import asyncio
 import time
-from datetime import date
-from typing import Any, Dict, Optional, Tuple
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 from loguru import logger
+from sqlalchemy import desc, select
 
 from app.config import settings
 from app.utils.time_utils import today_cn
+
+NOTICE_RISK_KEYWORDS: Tuple[str, ...] = (
+    "减持",
+    "风险提示",
+    "异常波动",
+    "问询",
+    "立案",
+    "处罚",
+    "亏损",
+    "预亏",
+    "终止",
+    "质押",
+    "警示",
+    "退市",
+    "违规",
+    "冻结",
+    "诉讼",
+    "下修",
+)
 
 
 class HiThinkFinanceError(RuntimeError):
@@ -37,21 +57,68 @@ def to_thscode(stock_code: str) -> str:
     return f"{digits}.SZ"
 
 
+def from_thscode(thscode: str) -> str:
+    """Extract 6-digit stock code from HiThink thscode."""
+    raw = str(thscode or "").strip().upper()
+    if "." in raw:
+        raw = raw.split(".", 1)[0]
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    return digits if len(digits) == 6 else raw
+
+
+def detect_notice_risk_keywords(title: str) -> List[str]:
+    """Return matched risk keywords for an announcement title."""
+    text = str(title or "")
+    return [kw for kw in NOTICE_RISK_KEYWORDS if kw in text]
+
+
 class HiThinkFinanceService:
-    """Quota-conscious async client for HiThink Financial-API with tiered in-memory caching."""
+    """Quota-conscious async client for HiThink Financial-API with memory cache + SQLite archive."""
 
     def __init__(
         self,
         *,
         live_ttl_seconds: int = 600,
         history_ttl_seconds: int = 21600,
-        max_cache_entries: int = 256,
+        max_cache_entries: int = 512,
     ):
         self.live_ttl_seconds = live_ttl_seconds
         self.history_ttl_seconds = history_ttl_seconds
         self.max_cache_entries = max_cache_entries
         self._cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._lock = asyncio.Lock()
+
+        # Quota & cache telemetry (resets automatically on China date rollover)
+        self._telemetry_date: str = today_cn().isoformat()
+        self._api_calls_today: int = 0
+        self._cache_hits_today: int = 0
+        self._db_hits_today: int = 0
+        self._last_error: Optional[str] = None
+
+    def _ensure_telemetry_date(self) -> None:
+        current = today_cn().isoformat()
+        if current != self._telemetry_date:
+            self._telemetry_date = current
+            self._api_calls_today = 0
+            self._cache_hits_today = 0
+            self._db_hits_today = 0
+            self._last_error = None
+
+    def get_telemetry(self) -> Dict[str, Any]:
+        self._ensure_telemetry_date()
+        total = self._api_calls_today + self._cache_hits_today + self._db_hits_today
+        saved = self._cache_hits_today + self._db_hits_today
+        hit_rate = round((saved / total) * 100.0, 1) if total > 0 else 0.0
+        return {
+            "date": self._telemetry_date,
+            "api_calls_today": self._api_calls_today,
+            "cache_hits_today": self._cache_hits_today,
+            "db_hits_today": self._db_hits_today,
+            "total_requests_today": total,
+            "cache_hit_rate": hit_rate,
+            "memory_cache_entries": len(self._cache),
+            "last_error": self._last_error,
+        }
 
     def is_configured(self) -> bool:
         return bool((settings.HITHINK_FINANCE_API_KEY or "").strip())
@@ -65,16 +132,93 @@ class HiThinkFinanceService:
             )
         return key
 
-    def _ttl_for_date(self, trade_date: Optional[str]) -> int:
+    def _ttl_for_date(self, trade_date: Optional[str], default_ttl: Optional[int] = None) -> int:
+        if trade_date:
+            try:
+                parsed = date.fromisoformat(trade_date)
+                if parsed < today_cn():
+                    return self.history_ttl_seconds
+            except ValueError:
+                pass
+        return default_ttl if default_ttl is not None else self.live_ttl_seconds
+
+    def _is_historical_date(self, trade_date: Optional[str]) -> bool:
         if not trade_date:
-            return self.live_ttl_seconds
+            return False
         try:
-            parsed = date.fromisoformat(trade_date)
-            if parsed < today_cn():
-                return self.history_ttl_seconds
+            return date.fromisoformat(trade_date) < today_cn()
         except ValueError:
-            pass
-        return self.live_ttl_seconds
+            return False
+
+    def _put_memory_cache(self, cache_key: str, result: Dict[str, Any], ttl: int) -> None:
+        if len(self._cache) >= self.max_cache_entries:
+            oldest_key = min(self._cache.items(), key=lambda kv: kv[1][0])[0]
+            self._cache.pop(oldest_key, None)
+        self._cache[cache_key] = (time.monotonic() + ttl, result)
+
+    async def _read_db_archive(
+        self,
+        archive_type: str,
+        trade_date: Optional[str] = None,
+    ) -> Optional[Tuple[str, Dict[str, Any]]]:
+        """Read archived HiThink payload from SQLite/PostgreSQL if available."""
+        try:
+            from app.database import async_session_maker
+            from app.models.hithink_archive import HiThinkDailyArchive
+
+            async with async_session_maker() as session:
+                stmt = select(HiThinkDailyArchive).where(
+                    HiThinkDailyArchive.archive_type == archive_type
+                )
+                if trade_date:
+                    stmt = stmt.where(HiThinkDailyArchive.trade_date == trade_date)
+                else:
+                    stmt = stmt.order_by(desc(HiThinkDailyArchive.trade_date)).limit(1)
+                row = (await session.execute(stmt)).scalar_one_or_none()
+                if row and isinstance(row.payload_json, dict):
+                    return row.trade_date, row.payload_json
+        except Exception as exc:
+            logger.debug("HiThink DB archive read skipped ({}, {}): {}", archive_type, trade_date, exc)
+        return None
+
+    async def _write_db_archive(
+        self,
+        archive_type: str,
+        trade_date: str,
+        payload: Dict[str, Any],
+    ) -> bool:
+        """Persist HiThink daily snapshot into SQLite/PostgreSQL."""
+        if not archive_type or not trade_date or not isinstance(payload, dict):
+            return False
+        try:
+            from app.database import async_session_maker
+            from app.models.hithink_archive import HiThinkDailyArchive
+
+            async with async_session_maker() as session:
+                stmt = select(HiThinkDailyArchive).where(
+                    HiThinkDailyArchive.archive_type == archive_type,
+                    HiThinkDailyArchive.trade_date == trade_date,
+                )
+                existing = (await session.execute(stmt)).scalar_one_or_none()
+                now = datetime.now()
+                if existing is None:
+                    session.add(
+                        HiThinkDailyArchive(
+                            archive_type=archive_type,
+                            trade_date=trade_date,
+                            payload_json=payload,
+                            created_at=now,
+                            updated_at=now,
+                        )
+                    )
+                else:
+                    existing.payload_json = payload
+                    existing.updated_at = now
+                await session.commit()
+                return True
+        except Exception as exc:
+            logger.debug("HiThink DB archive write skipped ({}, {}): {}", archive_type, trade_date, exc)
+            return False
 
     async def _request(
         self,
@@ -82,8 +226,11 @@ class HiThinkFinanceService:
         params: Dict[str, Any],
         *,
         trade_date: Optional[str] = None,
+        ttl_override: Optional[int] = None,
+        archive_type: Optional[str] = None,
         force: bool = False,
     ) -> Dict[str, Any]:
+        self._ensure_telemetry_date()
         clean_params = {k: v for k, v in params.items() if v is not None and v != ""}
         cache_key = f"{path}|{sorted(clean_params.items())}"
         now_ts = time.monotonic()
@@ -91,19 +238,37 @@ class HiThinkFinanceService:
         if not force and cache_key in self._cache:
             expires_at, cached = self._cache[cache_key]
             if now_ts < expires_at:
+                self._cache_hits_today += 1
                 return {**cached, "cache_hit": True}
+
+        # Historical archive fast-path (0 upstream API calls)
+        if not force and archive_type and trade_date and self._is_historical_date(trade_date):
+            archived = await self._read_db_archive(archive_type, trade_date)
+            if archived is not None:
+                _, archived_data = archived
+                self._db_hits_today += 1
+                result = {
+                    "data": archived_data,
+                    "request_id": "db-archive",
+                    "cache_hit": True,
+                    "source": "archive",
+                }
+                self._put_memory_cache(cache_key, result, self.history_ttl_seconds)
+                return result
 
         async with self._lock:
             now_ts = time.monotonic()
             if not force and cache_key in self._cache:
                 expires_at, cached = self._cache[cache_key]
                 if now_ts < expires_at:
+                    self._cache_hits_today += 1
                     return {**cached, "cache_hit": True}
 
             api_key = self._get_api_key()
             base_url = (settings.HITHINK_FINANCE_BASE_URL or "https://fuyao.aicubes.cn").rstrip("/")
             url = f"{base_url}{path}"
 
+            self._api_calls_today += 1
             try:
                 async with httpx.AsyncClient(timeout=20.0) as client:
                     resp = await client.get(
@@ -116,16 +281,20 @@ class HiThinkFinanceService:
                         },
                     )
             except httpx.TimeoutException as exc:
+                self._last_error = f"timeout:{path}"
                 raise HiThinkFinanceError("同花顺官方接口请求超时，请稍后重试", status_code=504) from exc
             except Exception as exc:
+                self._last_error = f"network:{path}"
                 raise HiThinkFinanceError(f"同花顺官方接口网络异常: {exc}", status_code=502) from exc
 
             if resp.status_code == 429:
+                self._last_error = f"429:{path}"
                 raise HiThinkFinanceError(
                     "同花顺官方接口触发频率或日额度限制，请稍后再试",
                     status_code=429,
                 )
             if resp.status_code in (401, 403):
+                self._last_error = f"auth:{resp.status_code}"
                 raise HiThinkFinanceError(
                     "同花顺 API Key 无效或已失效，请检查 HITHINK_FINANCE_API_KEY",
                     status_code=502,
@@ -134,6 +303,7 @@ class HiThinkFinanceService:
             try:
                 payload = resp.json()
             except Exception as exc:
+                self._last_error = f"non_json:{path}"
                 raise HiThinkFinanceError(
                     f"同花顺官方接口返回非 JSON 响应 (HTTP {resp.status_code})",
                     status_code=502,
@@ -143,25 +313,31 @@ class HiThinkFinanceService:
             if resp.status_code != 200 or api_code != 0:
                 msg = str(payload.get("message") or f"HTTP {resp.status_code}")
                 http_status = 400 if api_code in (1002, 1003) else 502
-                logger.warning("HiThink API error on {} ({}): code={} msg={}", path, clean_params, api_code, msg)
+                if api_code != 3002:
+                    self._last_error = f"code_{api_code}:{path}"
+                    logger.warning("HiThink API error on {} ({}): code={} msg={}", path, clean_params, api_code, msg)
                 raise HiThinkFinanceError(msg, status_code=http_status, api_code=api_code)
 
             data = payload.get("data") or {}
             resolved_date = str(data.get("trade_date") or trade_date or "")
-            ttl = self._ttl_for_date(resolved_date)
+            ttl = self._ttl_for_date(resolved_date, default_ttl=ttl_override)
 
             result = {
                 "data": data,
                 "request_id": payload.get("request_id") or "",
                 "cache_hit": False,
+                "source": "live",
             }
+            self._put_memory_cache(cache_key, result, ttl)
 
-            if len(self._cache) >= self.max_cache_entries:
-                oldest_key = min(self._cache.items(), key=lambda kv: kv[1][0])[0]
-                self._cache.pop(oldest_key, None)
-            self._cache[cache_key] = (time.monotonic() + ttl, result)
+            if archive_type and resolved_date:
+                await self._write_db_archive(archive_type, resolved_date, data)
+
             return result
 
+    # ------------------------------------------------------------------
+    # Dragon-Tiger List, Limit-Up Statistics & Auction Opportunities
+    # ------------------------------------------------------------------
     async def get_dragon_tiger_list(
         self,
         *,
@@ -175,6 +351,7 @@ class HiThinkFinanceService:
             "/api/a-share/special-data/dragon-tiger-list",
             {"board_type": board_type, "date": trade_date},
             trade_date=trade_date,
+            archive_type=f"lhb_{board_type}",
             force=force,
         )
 
@@ -191,6 +368,55 @@ class HiThinkFinanceService:
             "/api/a-share/special-data/dragon-tiger-stock-institution",
             {"thscode": thscode, "date": trade_date, "range_days": range_days},
             trade_date=trade_date,
+            ttl_override=900,
+            force=force,
+        )
+
+    async def get_department_classic_record(
+        self,
+        department_id: str,
+        *,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        dep_id = str(department_id or "").strip()
+        if not dep_id:
+            raise HiThinkFinanceError("department_id 不能为空", status_code=400)
+        return await self._request(
+            "/api/a-share/special-data/dragon-tiger-department-classic-record",
+            {"department_id": dep_id},
+            ttl_override=3600,
+            force=force,
+        )
+
+    async def get_department_history(
+        self,
+        department_id: str,
+        *,
+        page: int = 1,
+        size: int = 30,
+        min_net_buy_amount: Optional[float] = None,
+        sort_field: str = "trade_date",
+        sort_dir: str = "desc",
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        dep_id = str(department_id or "").strip()
+        if not dep_id:
+            raise HiThinkFinanceError("department_id 不能为空", status_code=400)
+        if sort_field not in ("trade_date", "change_ratio", "net_buy_amount"):
+            sort_field = "trade_date"
+        if sort_dir not in ("asc", "desc"):
+            sort_dir = "desc"
+        return await self._request(
+            "/api/a-share/special-data/dragon-tiger-department-history",
+            {
+                "department_id": dep_id,
+                "page": max(page, 1),
+                "size": min(max(size, 1), 100),
+                "min_net_buy_amount": min_net_buy_amount,
+                "sort_field": sort_field,
+                "sort_dir": sort_dir,
+            },
+            ttl_override=1800,
             force=force,
         )
 
@@ -204,6 +430,7 @@ class HiThinkFinanceService:
             "/api/a-share/special-data/limit-up-statistics",
             {"date": trade_date},
             trade_date=trade_date,
+            archive_type="limit_stats",
             force=force,
         )
 
@@ -218,6 +445,14 @@ class HiThinkFinanceService:
         size: int = 20,
         force: bool = False,
     ) -> Dict[str, Any]:
+        clamped_size = min(max(size, 1), 20)
+        is_default_snapshot = (
+            market == "a_share"
+            and bool(exclude_st)
+            and not warn_types
+            and page == 1
+            and clamped_size == 20
+        )
         return await self._request(
             "/api/a-share/special-data/auction-stock-opportunities",
             {
@@ -226,11 +461,446 @@ class HiThinkFinanceService:
                 "exclude_st": str(bool(exclude_st)).lower(),
                 "warn_types": warn_types,
                 "page": page,
-                "size": min(max(size, 1), 20),
+                "size": clamped_size,
             },
             trade_date=trade_date,
+            archive_type="auction_opp" if is_default_snapshot else None,
             force=force,
         )
+
+    # ------------------------------------------------------------------
+    # Anomalies, Skyrocket List, Rank Trend, Notices, Timeline, Flash, Topics
+    # ------------------------------------------------------------------
+    async def get_anomaly_analysis_list(
+        self,
+        *,
+        tag_codes: Optional[str] = None,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        try:
+            res = await self._request(
+                "/api/a-share/special-data/anomaly-analysis-list",
+                {"tag_codes": tag_codes},
+                ttl_override=180,
+                force=force,
+            )
+            data = res.get("data") or {}
+            return {**res, "data": {**data, "available": True}}
+        except HiThinkFinanceError as exc:
+            if exc.api_code == 3002:
+                return {
+                    "data": {
+                        "timestamp": 0,
+                        "item": [],
+                        "available": False,
+                        "notice": "当前非盘中或今日异动快照暂未生成",
+                    },
+                    "request_id": "",
+                    "cache_hit": False,
+                }
+            raise
+
+    async def get_anomaly_analysis_stock(
+        self,
+        stock_codes: List[str],
+        *,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        normalized = [to_thscode(c) for c in stock_codes if str(c or "").strip()][:50]
+        if not normalized:
+            return {"data": {"timestamp": 0, "item": [], "available": True}, "request_id": "", "cache_hit": False}
+        try:
+            res = await self._request(
+                "/api/a-share/special-data/anomaly-analysis-stock",
+                {"thscodes": ",".join(normalized)},
+                ttl_override=180,
+                force=force,
+            )
+            data = res.get("data") or {}
+            return {**res, "data": {**data, "available": True}}
+        except HiThinkFinanceError as exc:
+            if exc.api_code == 3002:
+                return {
+                    "data": {
+                        "timestamp": 0,
+                        "item": [],
+                        "available": False,
+                        "notice": "当前非盘中或今日个股异动数据暂未生成",
+                    },
+                    "request_id": "",
+                    "cache_hit": False,
+                }
+            raise
+
+    async def get_skyrocket_list(
+        self,
+        *,
+        period: str = "hour",
+        limit: int = 50,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        if period not in ("hour", "day"):
+            period = "hour"
+        return await self._request(
+            "/api/a-share/special-data/skyrocket-list",
+            {"period": period, "limit": min(max(limit, 1), 100)},
+            ttl_override=300,
+            force=force,
+        )
+
+    async def get_hot_stock_rank_trend(
+        self,
+        stock_code: str,
+        *,
+        days: int = 30,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        thscode = to_thscode(stock_code)
+        end_d = today_cn()
+        start_d = end_d - timedelta(days=min(max(days, 7), 90))
+        return await self._request(
+            "/api/a-share/special-data/hot-stock-rank-trend",
+            {
+                "thscode": thscode,
+                "start_date": start_d.isoformat(),
+                "end_date": end_d.isoformat(),
+            },
+            ttl_override=1800,
+            force=force,
+        )
+
+    async def get_stock_notices(
+        self,
+        stock_code: str,
+        *,
+        ctime: str = "0",
+        limit: int = 15,
+        classify: str = "all",
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        thscode = to_thscode(stock_code)
+        res = await self._request(
+            "/api/news/notice/list",
+            {
+                "thscode": thscode,
+                "ctime": ctime,
+                "limit": min(max(limit, 1), 50),
+                "classify": classify or "all",
+            },
+            ttl_override=900,
+            force=force,
+        )
+        data = res.get("data") or {}
+        items = []
+        for item in data.get("items") or []:
+            risks = detect_notice_risk_keywords(item.get("title", ""))
+            items.append({**item, "risk_keywords": risks, "is_risk": bool(risks)})
+        return {**res, "data": {**data, "items": items}}
+
+    async def get_notice_detail(
+        self,
+        seq: str,
+        *,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        clean_seq = str(seq or "").strip()
+        if not clean_seq:
+            raise HiThinkFinanceError("公告 seq 不能为空", status_code=400)
+        return await self._request(
+            "/api/news/notice/detail",
+            {"seq": clean_seq},
+            ttl_override=21600,
+            force=force,
+        )
+
+    async def get_stock_timeline_news(
+        self,
+        stock_code: str,
+        *,
+        offset: str = "first",
+        size: int = 15,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        thscode = to_thscode(stock_code)
+        return await self._request(
+            "/api/news/stock/timeline-list",
+            {"thscode": thscode, "offset": offset or "first", "size": min(max(size, 1), 50)},
+            ttl_override=600,
+            force=force,
+        )
+
+    async def get_news_flash(
+        self,
+        *,
+        tag_id: int = 21103,
+        seq: str = "0",
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        return await self._request(
+            "/api/news/flash/list",
+            {"tag_id": tag_id, "seq": seq or "0"},
+            ttl_override=180,
+            force=force,
+        )
+
+    async def get_hot_topics(
+        self,
+        *,
+        limit: int = 10,
+        important_only: bool = False,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        return await self._request(
+            "/api/news/topic/hot-list",
+            {
+                "limit": min(max(limit, 1), 20),
+                "important_only": str(bool(important_only)).lower(),
+            },
+            ttl_override=600,
+            force=force,
+        )
+
+    # ------------------------------------------------------------------
+    # Aggregated / Cross-Module Helpers
+    # ------------------------------------------------------------------
+    async def get_stock_intel_bundle(
+        self,
+        stock_code: str,
+        *,
+        trade_date: Optional[str] = None,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        """Fetch 5-in-1 stock intelligence concurrently with per-source graceful fallback."""
+        thscode = to_thscode(stock_code)
+        tasks = {
+            "anomalies": self.get_anomaly_analysis_stock([thscode], force=force),
+            "notices": self.get_stock_notices(thscode, limit=15, force=force),
+            "timeline": self.get_stock_timeline_news(thscode, size=15, force=force),
+            "rank_trend": self.get_hot_stock_rank_trend(thscode, days=30, force=force),
+            "institution": self.get_stock_institution_detail(thscode, trade_date=trade_date, force=force),
+        }
+        keys = list(tasks.keys())
+        raw_results = await asyncio.gather(*tasks.values(), return_exceptions=True)
+
+        bundle: Dict[str, Any] = {
+            "stock_code": from_thscode(thscode),
+            "thscode": thscode,
+            "anomalies": [],
+            "anomalies_available": True,
+            "notices": [],
+            "timeline": [],
+            "rank_trend": [],
+            "institution": None,
+            "errors": {},
+        }
+
+        for key, res in zip(keys, raw_results):
+            if isinstance(res, Exception):
+                bundle["errors"][key] = str(res)
+                continue
+            data = res.get("data") or {}
+            if key == "anomalies":
+                bundle["anomalies"] = data.get("item") or []
+                bundle["anomalies_available"] = bool(data.get("available", True))
+            elif key == "notices":
+                bundle["notices"] = data.get("items") or []
+            elif key == "timeline":
+                bundle["timeline"] = data.get("items") or []
+            elif key == "rank_trend":
+                bundle["rank_trend"] = data.get("item") or []
+            elif key == "institution":
+                bundle["institution"] = data
+
+        return bundle
+
+    async def scan_watchlist_notices(
+        self,
+        stock_codes: List[str],
+        *,
+        days: int = 3,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        """Scan up to 20 watchlisted stocks for recent risk announcements."""
+        clean_codes: List[str] = []
+        seen = set()
+        for code in stock_codes:
+            six = from_thscode(code)
+            if len(six) == 6 and six not in seen:
+                seen.add(six)
+                clean_codes.append(six)
+            if len(clean_codes) >= 20:
+                break
+
+        if not clean_codes:
+            return {"scanned_count": 0, "risk_count": 0, "risk_items": [], "recent_items": [], "errors": {}}
+
+        cutoff_date = (today_cn() - timedelta(days=max(days, 1))).isoformat()
+        sem = asyncio.Semaphore(5)
+
+        async def _scan_one(code: str):
+            async with sem:
+                return code, await self.get_stock_notices(code, limit=8, force=force)
+
+        results = await asyncio.gather(*[_scan_one(c) for c in clean_codes], return_exceptions=True)
+        risk_items: List[Dict[str, Any]] = []
+        recent_items: List[Dict[str, Any]] = []
+        errors: Dict[str, str] = {}
+
+        for idx, res in enumerate(results):
+            code = clean_codes[idx]
+            if isinstance(res, Exception):
+                errors[code] = str(res)
+                continue
+            _, payload = res
+            for item in (payload.get("data") or {}).get("items") or []:
+                notice_date = str(item.get("date") or "")[:10]
+                if notice_date and notice_date < cutoff_date:
+                    continue
+                enriched = {
+                    "stock_code": code,
+                    "thscode": to_thscode(code),
+                    "seq": item.get("seq") or "",
+                    "title": item.get("title") or "",
+                    "date": notice_date,
+                    "time": item.get("time") or "",
+                    "pc_url": item.get("pc_url") or "",
+                    "type": item.get("type") or "",
+                    "risk_keywords": item.get("risk_keywords") or [],
+                    "is_risk": bool(item.get("is_risk")),
+                }
+                recent_items.append(enriched)
+                if enriched["is_risk"]:
+                    risk_items.append(enriched)
+
+        risk_items.sort(key=lambda x: (x.get("date") or "", x.get("time") or ""), reverse=True)
+        recent_items.sort(key=lambda x: (x.get("date") or "", x.get("time") or ""), reverse=True)
+        return {
+            "scanned_count": len(clean_codes),
+            "days": days,
+            "risk_count": len(risk_items),
+            "risk_items": risk_items[:50],
+            "recent_items": recent_items[:80],
+            "errors": errors,
+        }
+
+    async def get_signals_map(self, *, trade_date: Optional[str] = None) -> Dict[str, Any]:
+        """Lightweight cached lookup map of Dragon-Tiger & Auction badges for LimitUpList / Watchlist."""
+        if not self.is_configured():
+            return {"configured": False, "trade_date": trade_date or "", "lhb_map": {}, "auction_map": {}}
+
+        lhb_data: Dict[str, Any] = {}
+        auction_data: Dict[str, Any] = {}
+
+        try:
+            lhb_res = await self.get_dragon_tiger_list(board_type="all", trade_date=trade_date)
+            lhb_data = lhb_res.get("data") or {}
+        except Exception as exc:
+            logger.debug("signals_map lhb load failed: {}", exc)
+
+        try:
+            auc_res = await self.get_auction_opportunities(trade_date=trade_date, size=20)
+            auction_data = auc_res.get("data") or {}
+        except Exception as exc:
+            logger.debug("signals_map auction load failed: {}", exc)
+
+        lhb_map: Dict[str, Dict[str, Any]] = {}
+        for item in lhb_data.get("stock_items") or []:
+            code = from_thscode(item.get("ticker") or item.get("thscode") or "")
+            if len(code) != 6:
+                continue
+            org_net = float(item.get("org_net_value") or 0)
+            hm_net = float(item.get("hot_money_net_value") or 0)
+            net_val = float(item.get("net_value") or 0)
+            if code not in lhb_map:
+                lhb_map[code] = {
+                    "net_value": net_val,
+                    "org_net_value": org_net,
+                    "hot_money_net_value": hm_net,
+                    "reason": item.get("reason") or "",
+                }
+            else:
+                prev = lhb_map[code]
+                if abs(org_net) > abs(prev["org_net_value"]):
+                    prev["org_net_value"] = org_net
+                if abs(hm_net) > abs(prev["hot_money_net_value"]):
+                    prev["hot_money_net_value"] = hm_net
+                if abs(net_val) > abs(prev["net_value"]):
+                    prev["net_value"] = net_val
+
+        for code, info in lhb_map.items():
+            tags = []
+            if info["org_net_value"] > 0:
+                tags.append("机构买")
+            elif info["org_net_value"] < 0:
+                tags.append("机构卖")
+            if info["hot_money_net_value"] > 0:
+                tags.append("游资买")
+            elif info["hot_money_net_value"] < 0:
+                tags.append("游资卖")
+            info["tag"] = "+".join(tags) if tags else "龙虎榜"
+
+        auction_map: Dict[str, Dict[str, Any]] = {}
+        for item in auction_data.get("item") or []:
+            code = from_thscode(item.get("ticker") or item.get("thscode") or "")
+            if len(code) != 6:
+                continue
+            if code not in auction_map:
+                auction_map[code] = {
+                    "warn_name": item.get("warn_name") or item.get("warn_type") or "竞价异动",
+                    "bid_change_ratio": item.get("bid_change_ratio"),
+                    "bid_amount": item.get("bid_amount"),
+                    "matched_count": int(item.get("matched_warn_count") or 1),
+                }
+
+        resolved_date = str(lhb_data.get("trade_date") or auction_data.get("trade_date") or trade_date or "")
+        return {
+            "configured": True,
+            "trade_date": resolved_date,
+            "lhb_map": lhb_map,
+            "auction_map": auction_map,
+        }
+
+    async def archive_daily_checkpoints(
+        self,
+        *,
+        trade_date: Optional[str] = None,
+        include_auction: bool = True,
+        include_lhb: bool = True,
+        include_limit_stats: bool = True,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        """Fetch and persist key daily HiThink checkpoints to SQLite."""
+        if not self.is_configured():
+            return {"configured": False, "archived": [], "errors": {"config": "HITHINK_FINANCE_API_KEY not set"}}
+
+        archived: List[Dict[str, str]] = []
+        errors: Dict[str, str] = {}
+
+        jobs: List[Tuple[str, Any]] = []
+        if include_limit_stats:
+            jobs.append(("limit_stats", self.get_limit_up_statistics(trade_date=trade_date, force=force)))
+        if include_auction:
+            jobs.append(("auction_opp", self.get_auction_opportunities(trade_date=trade_date, size=20, force=force)))
+        if include_lhb:
+            for bt in ("all", "org", "hot_money"):
+                jobs.append((f"lhb_{bt}", self.get_dragon_tiger_list(board_type=bt, trade_date=trade_date, force=force)))
+
+        for name, coro in jobs:
+            try:
+                res = await coro
+                data = res.get("data") or {}
+                d_str = str(data.get("trade_date") or trade_date or today_cn().isoformat())
+                await self._write_db_archive(name, d_str, data)
+                archived.append({"archive_type": name, "trade_date": d_str})
+            except Exception as exc:
+                errors[name] = str(exc)
+
+        return {
+            "configured": True,
+            "archived": archived,
+            "errors": errors,
+            "telemetry": self.get_telemetry(),
+        }
 
 
 hithink_finance_service = HiThinkFinanceService()

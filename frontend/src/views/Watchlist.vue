@@ -22,12 +22,74 @@
           @keyup.enter="handleQuickAdd"
         />
         <el-button size="small" type="primary" :icon="Plus" @click="handleQuickAdd">添加</el-button>
+        <el-button
+          size="small"
+          type="warning"
+          plain
+          :icon="Warning"
+          :loading="scanningNotices"
+          :disabled="items.length === 0"
+          @click="handleNoticeScan"
+        >
+          一键公告扫雷
+        </el-button>
         <el-button size="small" :icon="Refresh" :loading="loading" @click="loadQuotes">刷新行情</el-button>
       </div>
     </div>
 
+    <!-- 一键公告扫雷结果卡片 -->
+    <div v-if="scanResult" class="scan-panel">
+      <div class="scan-header">
+        <div class="scan-title">
+          <el-tag :type="scanResult.risk_count > 0 ? 'danger' : 'success'" effect="dark" size="small">
+            {{ scanResult.risk_count > 0 ? `发现 ${scanResult.risk_count} 条风险公告` : '近3日未扫出风险公告' }}
+          </el-tag>
+          <span class="scan-sub">
+            已扫描 {{ scanResult.scanned_count }} 只自选股 · 共检出 {{ scanResult.recent_items.length }} 条近期公告
+          </span>
+        </div>
+        <div class="scan-actions">
+          <el-switch v-model="showAllRecentNotices" active-text="显示全部近期公告" size="small" />
+          <el-button size="small" link @click="scanResult = null">关闭</el-button>
+        </div>
+      </div>
+
+      <div v-if="displayedScanNotices.length > 0" class="scan-list">
+        <div
+          v-for="n in displayedScanNotices"
+          :key="`${n.stock_code}-${n.seq}`"
+          class="scan-row"
+          :class="{ 'is-risk': n.is_risk }"
+        >
+          <a class="code-text" @click="router.push(`/stock/${n.stock_code}`)">
+            {{ n.stock_code }} {{ stockNameMap[n.stock_code] || '' }}
+          </a>
+          <span class="scan-date">{{ n.date }}</span>
+          <el-tag
+            v-for="kw in n.risk_keywords"
+            :key="kw"
+            size="small"
+            type="danger"
+            effect="dark"
+          >
+            {{ kw }}
+          </el-tag>
+          <a
+            v-if="n.pc_url"
+            :href="n.pc_url"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="scan-notice-link"
+          >
+            {{ n.title }}
+          </a>
+          <span v-else class="scan-notice-link">{{ n.title }}</span>
+        </div>
+      </div>
+    </div>
+
     <div class="table-card">
-      <el-empty v-if="!loading && items.length === 0" description="暂无自选观察股，可在涨停监控、人气热榜、直播复盘中点 ⭐ 收藏" />
+      <el-empty v-if="!loading && items.length === 0" description="暂无自选观察股，可在涨停监控、人气热榜、龙虎榜、直播复盘中点 ⭐ 收藏" />
 
       <el-table v-else :data="items" stripe size="small" class="watch-table" @row-click="goDetail">
         <el-table-column prop="stock_code" label="代码" width="90" sortable>
@@ -36,7 +98,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column prop="stock_name" label="名称" min-width="145">
+        <el-table-column prop="stock_name" label="名称 / 信号" min-width="205">
           <template #default="{ row }">
             <div class="name-cell">
               <span class="stock-name">{{ row.stock_name }}</span>
@@ -45,6 +107,22 @@
               </el-tag>
               <el-tag v-else-if="row.hot_rank" size="small" type="warning" effect="plain">
                 热#{{ row.hot_rank }}
+              </el-tag>
+              <el-tag
+                v-if="signalsMap?.lhb_map?.[row.stock_code]"
+                size="small"
+                :type="signalsMap.lhb_map[row.stock_code].net_value >= 0 ? 'primary' : 'success'"
+                effect="plain"
+              >
+                {{ signalsMap.lhb_map[row.stock_code].tag }}
+              </el-tag>
+              <el-tag
+                v-if="signalsMap?.auction_map?.[row.stock_code]"
+                size="small"
+                type="danger"
+                effect="plain"
+              >
+                {{ signalsMap.auction_map[row.stock_code].warn_name }}
               </el-tag>
             </div>
           </template>
@@ -126,12 +204,14 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Plus, Refresh } from '@element-plus/icons-vue'
+import { Plus, Refresh, Warning } from '@element-plus/icons-vue'
+import { getHiThinkSignalsMap, scanWatchlistNotices } from '@/api/dragon-tiger'
 import { getWatchlistWithQuotes, type WatchlistQuoteItem } from '@/api/watchlist'
 import { useWatchlistStore } from '@/stores/watchlist'
+import type { HiThinkSignalsMap, WatchlistNoticeScanResponse } from '@/types/dragon-tiger'
 
 const router = useRouter()
 const watchlistStore = useWatchlistStore()
@@ -140,7 +220,26 @@ const loading = ref(false)
 const selectedGroup = ref('')
 const quickCode = ref('')
 const items = ref<WatchlistQuoteItem[]>([])
+const signalsMap = ref<HiThinkSignalsMap | null>(null)
+const scanningNotices = ref(false)
+const scanResult = ref<WatchlistNoticeScanResponse | null>(null)
+const showAllRecentNotices = ref(false)
 let timer: number | null = null
+
+const stockNameMap = computed(() => {
+  const map: Record<string, string> = {}
+  items.value.forEach(item => {
+    map[item.stock_code] = item.stock_name
+  })
+  return map
+})
+
+const displayedScanNotices = computed(() => {
+  if (!scanResult.value) return []
+  return showAllRecentNotices.value
+    ? scanResult.value.recent_items
+    : scanResult.value.risk_items
+})
 
 const formatPct = (val: number | null | undefined) => {
   if (val == null || Number.isNaN(val)) return '—'
@@ -150,6 +249,14 @@ const formatPct = (val: number | null | undefined) => {
 const pctClass = (val: number | null | undefined) => {
   if (val == null || val === 0) return 'muted'
   return val > 0 ? 'is-up' : 'is-down'
+}
+
+const loadSignals = () => {
+  getHiThinkSignalsMap()
+    .then(res => {
+      if (res.configured) signalsMap.value = res
+    })
+    .catch(() => {})
 }
 
 const loadQuotes = async () => {
@@ -163,6 +270,26 @@ const loadQuotes = async () => {
     ElMessage.error('加载自选行情失败')
   } finally {
     loading.value = false
+  }
+}
+
+const handleNoticeScan = async () => {
+  const codes = items.value.map(i => i.stock_code).slice(0, 20)
+  if (codes.length === 0) return
+  scanningNotices.value = true
+  try {
+    const res = await scanWatchlistNotices({ stock_codes: codes, days: 3 })
+    scanResult.value = res
+    showAllRecentNotices.value = res.risk_count === 0
+    if (res.risk_count > 0) {
+      ElMessage.warning(`扫描完成：发现 ${res.risk_count} 条风险关键词公告！`)
+    } else {
+      ElMessage.success(`扫描完成：${res.scanned_count} 只自选股近3日无风险公告`)
+    }
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || '公告扫雷失败')
+  } finally {
+    scanningNotices.value = false
   }
 }
 
@@ -219,6 +346,7 @@ const goDetail = (row: WatchlistQuoteItem) => {
 
 onMounted(() => {
   loadQuotes()
+  loadSignals()
   timer = window.setInterval(() => {
     if (document.visibilityState === 'visible') {
       loadQuotes()
@@ -268,6 +396,75 @@ onUnmounted(() => {
   }
 }
 
+.scan-panel {
+  background: #fff;
+  border: 1px solid #fed7aa;
+  border-radius: 8px;
+  padding: 12px 16px;
+
+  .scan-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .scan-title,
+  .scan-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .scan-sub {
+    font-size: 12.5px;
+    color: #64748b;
+  }
+
+  .scan-list {
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 260px;
+    overflow-y: auto;
+  }
+
+  .scan-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: #f8fafc;
+    font-size: 12.5px;
+
+    &.is-risk {
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+    }
+
+    .scan-date {
+      color: #64748b;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+    }
+
+    .scan-notice-link {
+      color: #111827;
+      text-decoration: none;
+
+      &:hover {
+        color: #1677ff;
+        text-decoration: underline;
+      }
+    }
+  }
+}
+
 .table-card {
   background: #fff;
   border-radius: 8px;
@@ -282,12 +479,14 @@ onUnmounted(() => {
 .code-text {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: #1677ff;
+  cursor: pointer;
 }
 
 .name-cell {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 5px;
 
   .stock-name {
     font-weight: 600;

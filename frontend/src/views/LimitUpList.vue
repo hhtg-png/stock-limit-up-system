@@ -325,7 +325,7 @@
         :header-cell-style="{ background: '#fafafa', fontWeight: 500 }"
       >
         <el-table-column prop="stock_code" label="代码" width="95" fixed />
-        <el-table-column prop="stock_name" label="名称" width="165" fixed>
+        <el-table-column prop="stock_name" label="名称" width="215" fixed>
           <template #default="{ row }">
             <div class="name-badge-cell">
               <el-icon
@@ -346,6 +346,34 @@
               >
                 {{ hotBadge(row.stock_code)!.label }}
               </el-tag>
+              <el-tooltip
+                v-if="lhbBadge(row.stock_code)"
+                :content="lhbBadge(row.stock_code)!.tooltip"
+                placement="top"
+              >
+                <el-tag
+                  size="small"
+                  :type="lhbBadge(row.stock_code)!.type"
+                  effect="plain"
+                  class="break-mini-tag"
+                >
+                  {{ lhbBadge(row.stock_code)!.label }}
+                </el-tag>
+              </el-tooltip>
+              <el-tooltip
+                v-if="auctionBadge(row.stock_code)"
+                :content="auctionBadge(row.stock_code)!.tooltip"
+                placement="top"
+              >
+                <el-tag
+                  size="small"
+                  type="danger"
+                  effect="plain"
+                  class="break-mini-tag"
+                >
+                  {{ auctionBadge(row.stock_code)!.label }}
+                </el-tag>
+              </el-tooltip>
               <el-tag
                 v-if="row.open_count > 0"
                 size="small"
@@ -488,6 +516,8 @@ import { useLimitUpStore } from '@/stores/limit-up'
 import { useWatchlistStore } from '@/stores/watchlist'
 import type { LimitUpRealtime } from '@/types/limit-up'
 import type { MarketBreadthResponse } from '@/types/hot-rank'
+import { getHiThinkSignalsMap } from '@/api/dragon-tiger'
+import type { HiThinkSignalsMap } from '@/types/dragon-tiger'
 import MobileLimitUpCards from '@/components/stock/MobileLimitUpCards.vue'
 import { firstReseal, monitorSealTime, buildLimitUpCsv, formatLimitUpContextTime, formatOpeningChangePct, getLimitUpStatus, getTodayBoardCount, sortByYesterdayFinalSealTime, sortByOpeningChangePct, sortByLimitUpField } from '@/utils/limitUpContext'
 
@@ -496,6 +526,7 @@ const limitUpStore = useLimitUpStore()
 const watchlistStore = useWatchlistStore()
 const marketBreadth = ref<MarketBreadthResponse | null>(null)
 const hotRankMap = ref<Record<string, { rank: number; board_count: number }>>({})
+const hithinkSignals = ref<HiThinkSignalsMap | null>(null)
 
 const loading = ref(false)
 const refreshing = ref(false)
@@ -924,6 +955,28 @@ function hotBadge(code: string): { label: string; type: 'danger' | 'warning' } |
   return null
 }
 
+function lhbBadge(code: string): { label: string; type: 'danger' | 'success' | 'primary'; tooltip: string } | null {
+  const info = hithinkSignals.value?.lhb_map?.[code]
+  if (!info) return null
+  const netWan = Math.round((info.net_value || 0) / 10000)
+  const orgWan = Math.round((info.org_net_value || 0) / 10000)
+  const tooltip = `龙虎榜(${hithinkSignals.value?.trade_date || '最近'}) 净买 ${netWan}万 | 机构 ${orgWan}万${info.reason ? ' · ' + info.reason : ''}`
+  if (info.org_net_value > 0) return { label: '机构', type: 'danger', tooltip }
+  if (info.hot_money_net_value > 0) return { label: '游资', type: 'primary', tooltip }
+  return { label: '榜', type: info.net_value >= 0 ? 'primary' : 'success', tooltip }
+}
+
+function auctionBadge(code: string): { label: string; tooltip: string } | null {
+  const info = hithinkSignals.value?.auction_map?.[code]
+  if (!info) return null
+  const pct = info.bid_change_ratio != null ? `${(info.bid_change_ratio * 100).toFixed(1)}%` : ''
+  const label = (info.warn_name || '竞价').slice(0, 4)
+  return {
+    label,
+    tooltip: `同花顺竞价异动：${info.warn_name}${pct ? ` (${pct})` : ''}`
+  }
+}
+
 async function toggleStar(code: string, name: string) {
   try {
     const added = await watchlistStore.toggle(code, name, 'limit-up')
@@ -947,6 +1000,11 @@ async function loadSupplementalSignals() {
   getMarketBreadth()
     .then(res => {
       marketBreadth.value = res
+    })
+    .catch(() => {})
+  getHiThinkSignalsMap()
+    .then(res => {
+      if (res.configured) hithinkSignals.value = res
     })
     .catch(() => {})
 }

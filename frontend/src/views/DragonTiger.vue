@@ -8,6 +8,15 @@
         <el-tag v-if="activeTradeDate" size="small" type="info" effect="plain">
           交易日 {{ activeTradeDate }}
         </el-tag>
+        <el-tooltip
+          v-if="telemetry"
+          :content="`今日实调 ${telemetry.api_calls_today} 次 · 内存命中 ${telemetry.cache_hits_today} · 数据库归档命中 ${telemetry.db_hits_today}`"
+          placement="bottom"
+        >
+          <el-tag size="small" type="success" effect="plain">
+            缓存命中 {{ telemetry.cache_hit_rate }}% · 调用 {{ telemetry.api_calls_today }}
+          </el-tag>
+        </el-tooltip>
       </div>
       <div class="toolbar-right">
         <el-date-picker
@@ -29,6 +38,9 @@
           :prefix-icon="Search"
           class="search-input"
         />
+        <el-button size="small" :loading="archiving" @click="handleArchiveSync">
+          归档入库
+        </el-button>
         <el-button size="small" type="primary" :icon="Refresh" :loading="loading" @click="refreshActive(true)">
           刷新
         </el-button>
@@ -298,22 +310,44 @@
             <span>净买：<strong :class="numClass(entry.org_net_value)">{{ formatYuan(entry.org_net_value) }}</strong></span>
           </div>
           <div class="dept-list">
-            <div class="dept-title is-up">买入前五席位</div>
+            <div class="dept-title is-up">买入前五席位（点击营业部查历史战绩）</div>
             <div v-for="(d, i) in entry.buy_departments || []" :key="`b-${i}`" class="dept-row">
               <span class="dept-idx">买{{ i + 1 }}</span>
-              <span>{{ d.name }}</span>
+              <button
+                v-if="isClickableDept(d.department_id)"
+                type="button"
+                class="dept-link-btn"
+                @click="openDeptDrawer(d.department_id!, d.name)"
+              >
+                {{ d.name }}
+              </button>
+              <span v-else>{{ d.name }}</span>
             </div>
           </div>
           <div class="dept-list">
-            <div class="dept-title is-down">卖出前五席位</div>
+            <div class="dept-title is-down">卖出前五席位（点击营业部查历史战绩）</div>
             <div v-for="(d, i) in entry.sell_departments || []" :key="`s-${i}`" class="dept-row">
               <span class="dept-idx">卖{{ i + 1 }}</span>
-              <span>{{ d.name }}</span>
+              <button
+                v-if="isClickableDept(d.department_id)"
+                type="button"
+                class="dept-link-btn"
+                @click="openDeptDrawer(d.department_id!, d.name)"
+              >
+                {{ d.name }}
+              </button>
+              <span v-else>{{ d.name }}</span>
             </div>
           </div>
         </div>
       </div>
     </el-drawer>
+
+    <DepartmentDrilldownDrawer
+      v-model="deptDrawerVisible"
+      :department-id="activeDeptId"
+      :department-name="activeDeptName"
+    />
   </div>
 </template>
 
@@ -327,8 +361,11 @@ import {
   getAuctionOpportunities,
   getDragonTigerList,
   getDragonTigerStockDetail,
-  getOfficialLimitUpStats
+  getHiThinkStatus,
+  getOfficialLimitUpStats,
+  syncHiThinkArchive
 } from '@/api/dragon-tiger'
+import DepartmentDrilldownDrawer from '@/components/DepartmentDrilldownDrawer.vue'
 import { useWatchlistStore } from '@/stores/watchlist'
 import type {
   AuctionOpportunityItem,
@@ -336,6 +373,7 @@ import type {
   DragonTigerHotMoneyGroup,
   DragonTigerStockInstitutionEntry,
   DragonTigerStockItem,
+  HiThinkTelemetry,
   OfficialLimitUpStatsData
 } from '@/types/dragon-tiger'
 
@@ -364,6 +402,47 @@ const seatDrawerVisible = ref(false)
 const seatDrawerTitle = ref('')
 const seatLoading = ref(false)
 const seatEntries = ref<DragonTigerStockInstitutionEntry[]>([])
+
+const telemetry = ref<HiThinkTelemetry | null>(null)
+const archiving = ref(false)
+const deptDrawerVisible = ref(false)
+const activeDeptId = ref('')
+const activeDeptName = ref('')
+
+function isClickableDept(depId?: string): boolean {
+  return Boolean(depId && depId !== 'THS59')
+}
+
+function openDeptDrawer(depId: string, name: string) {
+  activeDeptId.value = depId
+  activeDeptName.value = name
+  deptDrawerVisible.value = true
+}
+
+async function loadTelemetry() {
+  try {
+    const res = await getHiThinkStatus()
+    telemetry.value = res.telemetry
+  } catch {
+    // Non-blocking
+  }
+}
+
+async function handleArchiveSync() {
+  archiving.value = true
+  try {
+    const res = await syncHiThinkArchive({
+      trade_date: selectedDate.value || undefined,
+      force: false
+    })
+    ElMessage.success(`已归档 ${res.archived?.length || 0} 项同花顺官方快照，历史查询将 0 消耗额度`)
+    await loadTelemetry()
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || '归档同步失败')
+  } finally {
+    archiving.value = false
+  }
+}
 
 const filteredStockItems = computed(() => {
   const source = activeTab.value === 'org' ? orgItems.value : allItems.value
@@ -571,6 +650,7 @@ function refreshActive(force = false) {
 
 onMounted(() => {
   void watchlistStore.ensureLoaded()
+  void loadTelemetry()
   void loadLimitStats(false)
   void loadBoard('all', false)
 })
@@ -806,6 +886,20 @@ onMounted(() => {
         color: #9ca3af;
         width: 24px;
         flex-shrink: 0;
+      }
+
+      .dept-link-btn {
+        border: none;
+        background: none;
+        padding: 0;
+        text-align: left;
+        color: #1677ff;
+        font: inherit;
+        cursor: pointer;
+
+        &:hover {
+          text-decoration: underline;
+        }
       }
     }
   }
