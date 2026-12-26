@@ -357,3 +357,139 @@ export interface WatchlistPulseResponse {
   anomalies_available: boolean
   badge_count: number
 }
+
+export interface StockPriceSnapshot {
+  thscode?: string
+  ticker?: string
+  volume?: number | null
+  turnover?: number | null
+  last_price?: number | null
+  price_change?: number | null
+  price_change_ratio_pct?: number | null
+  open_price?: number | null
+  high_price?: number | null
+  low_price?: number | null
+  prev_price?: number | null
+}
+
+export interface StockAuctionSnapshot {
+  thscode?: string
+  ticker?: string
+  name?: string
+  auction_price?: number | null
+  auction_pct?: number | null
+  auction_volume?: number | null
+  auction_amount?: number | null
+  auction_unmatched?: number | null
+  auction_turnover_pct?: number | null
+  auction_yesterday_ratio_pct?: number | null
+  auction_volume_ratio?: number | null
+  pre_close_price?: number | null
+  open_price?: number | null
+  last_price?: number | null
+  float_market_cap?: number | null
+  auction_phase?: string | null
+  data_status?: string | null
+}
+
+export interface StockValuationSnapshot {
+  thscode?: string
+  ticker?: string
+  name?: string
+  pe_ttm?: number | null
+  pe_mrq?: number | null
+  pb_mrq?: number | null
+  ps_ttm?: number | null
+  pcf_ttm?: number | null
+}
+
+export interface AbnormalMonitorItem {
+  thscode?: string | null
+  name?: string | null
+  start_date_ms?: number | null
+  end_date_ms?: number | null
+  monitor_type?: number | null
+  monitor_label?: string | null
+}
+
+export interface StockLhbMark {
+  trade_date: string
+  net_value?: number | null
+  org_net_value?: number | null
+  hot_money_net_value?: number | null
+  buy_value?: number | null
+  sell_value?: number | null
+  reason?: string
+}
+
+export interface StockProfileBundle {
+  stock_code: string
+  thscode: string
+  price: StockPriceSnapshot | null
+  auction: StockAuctionSnapshot | null
+  valuation: StockValuationSnapshot | null
+  abnormal_current: AbnormalMonitorItem[]
+  abnormal_history: AbnormalMonitorItem[]
+  lhb_marks: StockLhbMark[]
+  errors: Record<string, string>
+}
+
+export interface StockFinancialsBundle {
+  stock_code: string
+  thscode: string
+  period: 'quarterly' | 'annual'
+  valuation: StockValuationSnapshot | null
+  highlights: {
+    report?: string
+    revenue_yoy?: number | null
+    net_profit_yoy?: number | null
+    operating_profit_yoy?: number | null
+    gross_margin?: number | null
+    net_margin?: number | null
+    roe?: number | null
+    debt_ratio?: number | null
+    current_ratio?: number | null
+  }
+  income_trend: {
+    label: string
+    fiscal_year?: number
+    fiscal_period?: string
+    operating_income?: number | null
+    parent_net_profit?: number | null
+    net_profit?: number | null
+    basic_eps?: number | null
+    rd_expenses?: number | null
+  }[]
+  abilities: {
+    ability: string
+    indicators: { index_id: string; value: string | null }[]
+  }[]
+  errors: Record<string, string>
+}
+
+export interface StockCapitalFlowItem {
+  date: string
+  main_net: number
+  small_net: number
+  medium_net: number
+  large_net: number
+  super_large_net: number
+  main_pct: number
+  small_pct: number
+  medium_pct: number
+  large_pct: number
+  super_large_pct: number
+  close: number
+  change_pct: number
+}
+
+export interface StockCapitalFlowResponse {
+  stock_code: string
+  items: StockCapitalFlowItem[]
+  summary: {
+    latest?: StockCapitalFlowItem | null
+    sum_5d_main?: number
+    sum_10d_main?: number
+  }
+  error?: string
+}

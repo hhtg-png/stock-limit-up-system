@@ -961,6 +961,360 @@ class HiThinkFinanceService:
         )
 
     # ------------------------------------------------------------------
+    # Stock Profile, Auction, Valuation, Abnormal Monitor, Financials & Flow
+    # ------------------------------------------------------------------
+    async def get_price_snapshot(self, stock_code: str, *, force: bool = False) -> Dict[str, Any]:
+        thscode = to_thscode(stock_code)
+        res = await self._request(
+            "/api/a-share/prices/snapshot",
+            {"thscodes": thscode},
+            ttl_override=60,
+            force=force,
+        )
+        items = (res.get("data") or {}).get("item") or []
+        return {**res, "item": items[0] if items else None}
+
+    async def get_auction_snapshot(
+        self,
+        stock_code: str,
+        *,
+        stage: str = "final",
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        thscode = to_thscode(stock_code)
+        res = await self._request(
+            "/api/a-share/auction/snapshot",
+            {"thscodes": thscode, "stage": stage},
+            ttl_override=180,
+            force=force,
+        )
+        data = res.get("data") or {}
+        items = data.get("item") or []
+        return {
+            **res,
+            "item": items[0] if items else None,
+            "auction_phase": data.get("auction_phase"),
+            "data_status": data.get("data_status"),
+        }
+
+    async def get_valuation_snapshot(self, stock_code: str, *, force: bool = False) -> Dict[str, Any]:
+        thscode = to_thscode(stock_code)
+        res = await self._request(
+            "/api/a-share/valuations/snapshot",
+            {"thscodes": thscode},
+            ttl_override=3600,
+            force=force,
+        )
+        items = (res.get("data") or {}).get("item") or []
+        return {**res, "item": items[0] if items else None}
+
+    async def get_abnormal_monitor_list(
+        self,
+        *,
+        state: str = "current",
+        size: int = 30,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        return await self._request(
+            "/api/a-share/special-data/abnormal-monitor-list",
+            {"state": state, "page": 1, "size": min(max(size, 1), 30)},
+            ttl_override=1800,
+            force=force,
+        )
+
+    async def _get_stock_lhb_archive_marks(self, stock_code: str, limit_days: int = 30) -> List[Dict[str, Any]]:
+        """Read historical LHB appearances for this stock from local SQLite archive (0 API calls)."""
+        six = from_thscode(stock_code)
+        if len(six) != 6:
+            return []
+        try:
+            from app.database import async_session_maker
+            from app.models.hithink_archive import HiThinkDailyArchive
+
+            async with async_session_maker() as session:
+                stmt = (
+                    select(HiThinkDailyArchive)
+                    .where(HiThinkDailyArchive.archive_type == "lhb_all")
+                    .order_by(desc(HiThinkDailyArchive.trade_date))
+                    .limit(limit_days)
+                )
+                rows = (await session.execute(stmt)).scalars().all()
+                marks: List[Dict[str, Any]] = []
+                for row in rows:
+                    payload = row.payload_json if isinstance(row.payload_json, dict) else {}
+                    for item in payload.get("stock_items") or []:
+                        if from_thscode(item.get("ticker") or item.get("thscode") or "") == six:
+                            marks.append({
+                                "trade_date": row.trade_date,
+                                "net_value": item.get("net_value"),
+                                "org_net_value": item.get("org_net_value"),
+                                "hot_money_net_value": item.get("hot_money_net_value"),
+                                "buy_value": item.get("buy_value"),
+                                "sell_value": item.get("sell_value"),
+                                "reason": item.get("limit_reason") or "",
+                            })
+                            break
+                return marks
+        except Exception as exc:
+            logger.debug("LHB archive marks read skipped ({}): {}", six, exc)
+            return []
+
+    async def get_stock_profile_bundle(self, stock_code: str, *, force: bool = False) -> Dict[str, Any]:
+        """Fast StockDetail Hero/Auction/Valuation/Abnormal/LHB-marks bundle."""
+        thscode = to_thscode(stock_code)
+        six = from_thscode(thscode)
+
+        tasks = {
+            "price": self.get_price_snapshot(thscode, force=force),
+            "auction": self.get_auction_snapshot(thscode, force=force),
+            "valuation": self.get_valuation_snapshot(thscode, force=force),
+            "abnormal_cur": self.get_abnormal_monitor_list(state="current", size=30, force=False),
+            "abnormal_hist": self.get_abnormal_monitor_list(state="history", size=30, force=False),
+            "lhb_marks": self._get_stock_lhb_archive_marks(six, limit_days=30),
+        }
+        keys = list(tasks.keys())
+        raw_results = await asyncio.gather(*tasks.values(), return_exceptions=True)
+
+        out: Dict[str, Any] = {
+            "stock_code": six,
+            "thscode": thscode,
+            "price": None,
+            "auction": None,
+            "valuation": None,
+            "abnormal_current": [],
+            "abnormal_history": [],
+            "lhb_marks": [],
+            "errors": {},
+        }
+
+        for key, res in zip(keys, raw_results):
+            if isinstance(res, Exception):
+                out["errors"][key] = str(res)
+                continue
+            if key == "price":
+                out["price"] = res.get("item")
+            elif key == "auction":
+                item = res.get("item")
+                if item:
+                    out["auction"] = {
+                        **item,
+                        "auction_phase": res.get("auction_phase"),
+                        "data_status": res.get("data_status"),
+                    }
+            elif key == "valuation":
+                out["valuation"] = res.get("item")
+            elif key == "abnormal_cur":
+                items = (res.get("data") or {}).get("item") or []
+                out["abnormal_current"] = [x for x in items if from_thscode(x.get("thscode") or "") == six]
+            elif key == "abnormal_hist":
+                items = (res.get("data") or {}).get("item") or []
+                out["abnormal_history"] = [x for x in items if from_thscode(x.get("thscode") or "") == six]
+            elif key == "lhb_marks":
+                out["lhb_marks"] = res or []
+
+        return out
+
+    async def get_stock_financials_bundle(
+        self,
+        stock_code: str,
+        *,
+        period: str = "quarterly",
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        """On-demand valuation + income statement trend + latest financial indicators (24h cached)."""
+        thscode = to_thscode(stock_code)
+        if period not in ("quarterly", "annual"):
+            period = "quarterly"
+
+        income_task = self._request(
+            "/api/a-share/financials/income-statements",
+            {"thscode": thscode, "period": period, "limit": 8},
+            ttl_override=86400,
+            force=force,
+        )
+        val_task = self.get_valuation_snapshot(thscode, force=force)
+        income_res, val_res = await asyncio.gather(income_task, val_task, return_exceptions=True)
+
+        income_items: List[Dict[str, Any]] = []
+        errors: Dict[str, str] = {}
+        if isinstance(income_res, Exception):
+            errors["income"] = str(income_res)
+        else:
+            income_items = list((income_res.get("data") or {}).get("item") or [])
+
+        valuation = None
+        if isinstance(val_res, Exception):
+            errors["valuation"] = str(val_res)
+        else:
+            valuation = val_res.get("item")
+
+        # Derive latest report period (e.g. "2026-3") from income statements
+        report_candidates: List[str] = []
+        if income_items:
+            latest = income_items[0]
+            fy = latest.get("fiscal_year")
+            fp = str(latest.get("fiscal_period") or "").upper()
+            q_map = {"Q1": "1", "Q2": "2", "Q3": "3", "Q4": "4", "FY": "4"}
+            if fy and fp in q_map:
+                report_candidates.append(f"{fy}-{q_map[fp]}")
+        yr = today_cn().year
+        for fallback in (f"{yr}-3", f"{yr}-2", f"{yr}-1", f"{yr - 1}-4"):
+            if fallback not in report_candidates:
+                report_candidates.append(fallback)
+
+        indicators_data: Optional[Dict[str, Any]] = None
+        used_report = ""
+        for rep in report_candidates[:2]:
+            try:
+                ind_res = await self._request(
+                    "/api/a-share/financials/indicators",
+                    {"thscode": thscode, "report": rep},
+                    ttl_override=86400,
+                    force=force,
+                )
+                d = ind_res.get("data") or {}
+                abilities = d.get("abilities") or []
+                has_any_val = any(
+                    ind.get("value") is not None
+                    for ab in abilities
+                    for ind in (ab.get("indicators") or [])
+                )
+                if has_any_val:
+                    indicators_data = d
+                    used_report = rep
+                    break
+            except Exception as exc:
+                errors[f"indicators_{rep}"] = str(exc)
+
+        flat_ind: Dict[str, Optional[float]] = {}
+        if indicators_data:
+            for ab in indicators_data.get("abilities") or []:
+                for ind in ab.get("indicators") or []:
+                    idx_id = str(ind.get("index_id") or "")
+                    val = ind.get("value")
+                    if idx_id and val not in (None, ""):
+                        try:
+                            flat_ind[idx_id] = float(val)
+                        except (TypeError, ValueError):
+                            pass
+
+        def _pick_ind(*keys: str) -> Optional[float]:
+            for k in keys:
+                if k in flat_ind:
+                    return flat_ind[k]
+            return None
+
+        highlights = {
+            "report": used_report,
+            "revenue_yoy": _pick_ind("calculate_operating_income_yoy_growth_ratio", "operating_income_yoy_growth_ratio"),
+            "net_profit_yoy": _pick_ind("calculate_parent_holder_net_profit_yoy_growth_ratio", "net_profit_yoy_growth_ratio"),
+            "operating_profit_yoy": _pick_ind("calculate_operating_profit_yoy_growth_ratio", "operating_profit_yoy_growth_ratio"),
+            "gross_margin": _pick_ind("sale_gross_margin"),
+            "net_margin": _pick_ind("sale_net_interest_ratio"),
+            "roe": _pick_ind("index_deduct_weighted_avg_roe", "index_weighted_avg_roe"),
+            "debt_ratio": _pick_ind("assets_debt_ratio"),
+            "current_ratio": _pick_ind("current_ratio"),
+        }
+
+        # Chronological ascending for charting
+        trend = []
+        for row in reversed(income_items):
+            fy = row.get("fiscal_year")
+            fp = row.get("fiscal_period") or ""
+            trend.append({
+                "label": f"{fy}{fp}",
+                "fiscal_year": fy,
+                "fiscal_period": fp,
+                "operating_income": row.get("operating_income"),
+                "parent_net_profit": row.get("parent_holder_net_profit") if row.get("parent_holder_net_profit") is not None else row.get("net_profit"),
+                "net_profit": row.get("net_profit"),
+                "basic_eps": row.get("basic_eps"),
+                "rd_expenses": row.get("research_and_development_expenses"),
+            })
+
+        return {
+            "stock_code": from_thscode(thscode),
+            "thscode": thscode,
+            "period": period,
+            "valuation": valuation,
+            "highlights": highlights,
+            "income_trend": trend,
+            "abilities": (indicators_data or {}).get("abilities") or [],
+            "errors": errors,
+        }
+
+    async def get_stock_capital_flow(self, stock_code: str, *, days: int = 15) -> Dict[str, Any]:
+        """Fetch individual stock daily main/super-large/large/small capital flow from Eastmoney (0 HiThink quota)."""
+        six = from_thscode(stock_code)
+        if len(six) != 6:
+            return {"stock_code": six, "items": [], "summary": {}}
+
+        clamped_days = min(max(days, 5), 30)
+        cache_key = f"em_fflow|{six}|{clamped_days}"
+        now_ts = time.monotonic()
+        if cache_key in self._cache:
+            expires_at, cached = self._cache[cache_key]
+            if now_ts < expires_at:
+                return cached
+
+        prefix = "1" if six.startswith(("6", "9")) else "0"
+        url = "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get"
+        params = {
+            "lmt": str(clamped_days),
+            "klt": "101",
+            "secid": f"{prefix}.{six}",
+            "fields1": "f1,f2,f3,f7",
+            "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63",
+        }
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                r = await client.get(url, params=params, headers={"User-Agent": "Mozilla/5.0"})
+                r.raise_for_status()
+                payload = r.json()
+            klines = (payload.get("data") or {}).get("klines") or []
+            items: List[Dict[str, Any]] = []
+            for line in klines:
+                parts = str(line).split(",")
+                if len(parts) < 13:
+                    continue
+                try:
+                    items.append({
+                        "date": parts[0],
+                        "main_net": float(parts[1]),
+                        "small_net": float(parts[2]),
+                        "medium_net": float(parts[3]),
+                        "large_net": float(parts[4]),
+                        "super_large_net": float(parts[5]),
+                        "main_pct": float(parts[6]),
+                        "small_pct": float(parts[7]),
+                        "medium_pct": float(parts[8]),
+                        "large_pct": float(parts[9]),
+                        "super_large_pct": float(parts[10]),
+                        "close": float(parts[11]),
+                        "change_pct": float(parts[12]),
+                    })
+                except (TypeError, ValueError):
+                    continue
+
+            latest = items[-1] if items else None
+            sum_5d = sum(x["main_net"] for x in items[-5:]) if items else 0.0
+            sum_10d = sum(x["main_net"] for x in items[-10:]) if items else 0.0
+            result = {
+                "stock_code": six,
+                "items": items,
+                "summary": {
+                    "latest": latest,
+                    "sum_5d_main": sum_5d,
+                    "sum_10d_main": sum_10d,
+                },
+            }
+            self._put_memory_cache(cache_key, result, 180)
+            return result
+        except Exception as exc:
+            logger.debug("Eastmoney capital flow skipped ({}): {}", six, exc)
+            return {"stock_code": six, "items": [], "summary": {}, "error": str(exc)}
+
+    # ------------------------------------------------------------------
     # Aggregated / Cross-Module Helpers
     # ------------------------------------------------------------------
     async def get_stock_intel_bundle(

@@ -233,6 +233,50 @@ class DragonTigerApiTests(unittest.TestCase):
         )
         self.assertTrue(any("拉萨接盘" in t["label"] for t in tags_lasa))
 
+    def test_stock_profile_and_financials_routes(self):
+        with (
+            patch("app.api.v1.dragon_tiger.hithink_finance_service.is_configured", return_value=True),
+            patch(
+                "app.api.v1.dragon_tiger.hithink_finance_service.get_stock_profile_bundle",
+                new=AsyncMock(return_value={
+                    "stock_code": "002086",
+                    "price": {"last_price": 7.06, "price_change_ratio_pct": -7.23},
+                    "auction": {"auction_pct": 0.66, "auction_amount": 96658476},
+                    "valuation": {"pe_ttm": -120.04, "pb_mrq": 11.31},
+                    "abnormal_current": [],
+                    "abnormal_history": [],
+                    "lhb_marks": [{"trade_date": "2026-12-25", "net_value": -248627328}],
+                    "errors": {},
+                }),
+            ),
+            patch(
+                "app.api.v1.dragon_tiger.hithink_finance_service.get_stock_financials_bundle",
+                new=AsyncMock(return_value={
+                    "stock_code": "002086",
+                    "period": "quarterly",
+                    "highlights": {"report": "2026-3", "revenue_yoy": 0.37, "roe": -4.72},
+                    "income_trend": [{"label": "2026Q3", "operating_income": 246872577}],
+                    "errors": {},
+                }),
+            ),
+            patch(
+                "app.api.v1.dragon_tiger.hithink_finance_service.get_stock_capital_flow",
+                new=AsyncMock(return_value={"stock_code": "002086", "items": [{"date": "2026-12-25", "main_net": -568176320}], "summary": {}}),
+            ),
+        ):
+            r1 = self.client.get("/api/v1/dragon-tiger/stock/002086/profile")
+            self.assertEqual(r1.status_code, 200)
+            self.assertEqual(r1.json()["price"]["last_price"], 7.06)
+            self.assertEqual(len(r1.json()["lhb_marks"]), 1)
+
+            r2 = self.client.get("/api/v1/dragon-tiger/stock/002086/financials")
+            self.assertEqual(r2.status_code, 200)
+            self.assertEqual(r2.json()["highlights"]["report"], "2026-3")
+
+            r3 = self.client.get("/api/v1/dragon-tiger/stock/002086/capital-flow")
+            self.assertEqual(r3.status_code, 200)
+            self.assertEqual(len(r3.json()["items"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

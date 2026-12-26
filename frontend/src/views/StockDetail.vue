@@ -3,34 +3,83 @@
     <section class="stock-hero">
       <div class="stock-title-block">
         <div class="stock-name-row">
-          <h2>{{ stockInfo.stock_name || stockCode }}</h2>
+          <h2>{{ resolvedStockName }}</h2>
           <span class="stock-code">{{ stockCode }}</span>
           <el-tag v-if="stockInfo.market" size="small">{{ stockInfo.market }}</el-tag>
+          <el-tag
+            v-if="stockProfile?.valuation?.pe_ttm != null && stockProfile.valuation.pe_ttm < 0"
+            size="small"
+            type="warning"
+            effect="plain"
+          >
+            亏损
+          </el-tag>
+          <el-tag
+            v-if="stockProfile?.abnormal_history?.length && !stockProfile?.abnormal_current?.length"
+            size="small"
+            type="info"
+            effect="plain"
+          >
+            近期曾触发监管
+          </el-tag>
         </div>
         <div class="status-tags">
-          <el-tag v-if="stockInfo.continuous_limit_up_days && stockInfo.continuous_limit_up_days > 1" type="danger" size="small">
-            {{ stockInfo.continuous_limit_up_days }}连板
-          </el-tag>
-          <el-tag :type="stockInfo.is_final_sealed ? 'danger' : 'warning'" size="small">
-            {{ stockInfo.is_final_sealed ? '涨停封板' : '开板' }}
-          </el-tag>
-          <el-tag v-if="stockInfo.reason_category" type="success" size="small">{{ stockInfo.reason_category }}</el-tag>
-          <el-tag v-if="stockInfo.first_limit_up_time" size="small">首封 {{ formatTime(stockInfo.first_limit_up_time) }}</el-tag>
-          <el-tag size="small">开板 {{ stockInfo.open_count ?? 0 }} 次</el-tag>
+          <template v-if="hasLimitUpRecord">
+            <el-tag v-if="stockInfo.continuous_limit_up_days && stockInfo.continuous_limit_up_days > 1" type="danger" size="small">
+              {{ stockInfo.continuous_limit_up_days }}连板
+            </el-tag>
+            <el-tag :type="stockInfo.is_final_sealed ? 'danger' : 'warning'" size="small">
+              {{ stockInfo.is_final_sealed ? '涨停封板' : '开板' }}
+            </el-tag>
+            <el-tag v-if="stockInfo.reason_category" type="success" size="small">{{ stockInfo.reason_category }}</el-tag>
+            <el-tag v-if="stockInfo.first_limit_up_time" size="small">首封 {{ formatTime(stockInfo.first_limit_up_time) }}</el-tag>
+            <el-tag size="small">开板 {{ stockInfo.open_count ?? 0 }} 次</el-tag>
+          </template>
+          <template v-else-if="stockProfile?.valuation">
+            <el-tag size="small" type="info" effect="plain">PE-TTM {{ formatMetricNum(stockProfile.valuation.pe_ttm) }}</el-tag>
+            <el-tag size="small" type="info" effect="plain">PB {{ formatMetricNum(stockProfile.valuation.pb_mrq) }}</el-tag>
+            <el-tag v-if="stockProfile.auction?.float_market_cap" size="small" type="info" effect="plain">
+              流通值 {{ formatYuanAmount(stockProfile.auction.float_market_cap) }}
+            </el-tag>
+          </template>
         </div>
       </div>
 
       <div class="price-summary">
-        <div class="price-main">{{ formatPrice(stockInfo.current_price || stockInfo.limit_up_price) }}</div>
-        <div class="summary-item"><span>涨停价</span><strong>{{ formatPrice(stockInfo.limit_up_price) }}</strong></div>
-        <div class="summary-item"><span>封单</span><strong>{{ formatWanAmount(stockInfo.seal_amount) }}</strong></div>
-        <div class="summary-item"><span>换手</span><strong>{{ formatTurnoverRate(stockInfo.turnover_rate) }}</strong></div>
+        <div class="price-main-block">
+          <div class="price-main" :class="heroPriceClass">{{ formatPrice(heroLastPrice) }}</div>
+          <div v-if="heroChangePct != null" class="price-change-sub" :class="heroPriceClass">
+            {{ heroChangePct > 0 ? '+' : '' }}{{ heroChangePct.toFixed(2) }}%
+          </div>
+        </div>
+        <div v-if="hasLimitUpRecord" class="summary-item"><span>涨停价</span><strong>{{ formatPrice(stockInfo.limit_up_price) }}</strong></div>
+        <div v-if="hasLimitUpRecord" class="summary-item"><span>封单</span><strong>{{ formatWanAmount(stockInfo.seal_amount) }}</strong></div>
+        <div v-if="hasLimitUpRecord" class="summary-item"><span>换手</span><strong>{{ formatTurnoverRate(stockInfo.turnover_rate) }}</strong></div>
+        <div v-if="!hasLimitUpRecord && stockProfile?.price?.turnover" class="summary-item">
+          <span>成交额</span><strong>{{ formatYuanAmount(stockProfile.price.turnover) }}</strong>
+        </div>
+        <div v-if="!hasLimitUpRecord && stockProfile?.auction?.float_market_cap" class="summary-item">
+          <span>流通市值</span><strong>{{ formatYuanAmount(stockProfile.auction.float_market_cap) }}</strong>
+        </div>
+        <div v-if="!hasLimitUpRecord && stockProfile?.price?.high_price" class="summary-item">
+          <span>最高/最低</span><strong>{{ formatPrice(stockProfile.price.high_price) }} / {{ formatPrice(stockProfile.price.low_price) }}</strong>
+        </div>
       </div>
 
       <el-button :type="isWatched ? 'warning' : 'default'" :icon="Star" @click="toggleWatch">
         {{ isWatched ? '已加自选' : '加入自选' }}
       </el-button>
     </section>
+
+    <!-- 严重异动 / 重点监控 监管预警横幅 -->
+    <el-alert
+      v-for="(ab, abIdx) in stockProfile?.abnormal_current || []"
+      :key="abIdx"
+      type="error"
+      show-icon
+      :closable="false"
+      :title="`监管预警：该股当前处于【${ab.monitor_label || '重点监控'}】期间（${formatMsDate(ab.start_date_ms)} ~ ${formatMsDate(ab.end_date_ms) || '持续中'}），注意监管停牌与高位回撤风险！`"
+    />
 
     <section v-if="hotRankInfo || liveMentions.length > 0" class="stock-cross-signals">
       <div v-if="hotRankInfo" class="signal-chip" @click="router.push('/hot-rank')">
@@ -100,6 +149,9 @@
               @keyup.enter="addOverlaySymbol"
             />
             <el-button size="small" @click="addOverlaySymbol">添加</el-button>
+            <el-button size="small" plain @click="addQuickOverlay('000001.SH', '上证指数')">+上证</el-button>
+            <el-button size="small" plain @click="addQuickOverlay('399001.SZ', '深证成指')">+深证</el-button>
+            <el-button size="small" plain @click="addQuickOverlay('399006.SZ', '创业板指')">+创业板</el-button>
           </div>
           <div class="overlay-tags">
             <el-tag
@@ -122,6 +174,49 @@
       </div>
 
       <aside id="stock-trading" class="side-panels">
+        <!-- 同花顺官方集合竞价深度诊断 -->
+        <div v-if="stockProfile?.auction" class="side-card auction-diag-card">
+          <div class="panel-header compact">
+            <h3>集合竞价诊断</h3>
+            <el-tag size="small" type="primary" effect="plain">
+              {{ stockProfile.auction.auction_phase === 'live' ? '竞价实时' : '竞价终态' }}
+            </el-tag>
+          </div>
+          <div class="auction-diag-grid">
+            <div class="diag-cell">
+              <span>竞价价 / 涨幅</span>
+              <strong :class="signedClass(stockProfile.auction.auction_pct)">
+                {{ formatPrice(stockProfile.auction.auction_price) }}
+                ({{ formatSignedPctVal(stockProfile.auction.auction_pct) }})
+              </strong>
+            </div>
+            <div class="diag-cell">
+              <span>竞价金额</span>
+              <strong>{{ formatYuanAmount(stockProfile.auction.auction_amount) }}</strong>
+            </div>
+            <div class="diag-cell">
+              <span>未匹配量</span>
+              <strong :class="signedClass(stockProfile.auction.auction_unmatched)">
+                {{ formatSignedHands(stockProfile.auction.auction_unmatched) }}
+              </strong>
+            </div>
+            <div class="diag-cell">
+              <span>竞昨比</span>
+              <strong :class="(stockProfile.auction.auction_yesterday_ratio_pct || 0) >= 5 ? 'up' : ''">
+                {{ stockProfile.auction.auction_yesterday_ratio_pct != null ? `${stockProfile.auction.auction_yesterday_ratio_pct.toFixed(2)}%` : '-' }}
+              </strong>
+            </div>
+            <div class="diag-cell">
+              <span>竞价换手</span>
+              <strong>{{ stockProfile.auction.auction_turnover_pct != null ? `${stockProfile.auction.auction_turnover_pct.toFixed(2)}%` : '-' }}</strong>
+            </div>
+            <div class="diag-cell">
+              <span>竞价量比</span>
+              <strong>{{ formatMetricNum(stockProfile.auction.auction_volume_ratio) }}</strong>
+            </div>
+          </div>
+        </div>
+
         <div class="side-card">
           <div class="panel-header compact"><h3>盘口</h3></div>
           <div class="orderbook">
@@ -172,11 +267,15 @@
       </div>
 
       <div id="stock-core" class="info-panel">
-        <div class="panel-header compact"><h3>核心数据</h3></div>
+        <div class="panel-header compact"><h3>核心数据与估值</h3></div>
         <div class="info-grid">
           <div class="info-item"><span>题材</span><strong>{{ stockInfo.reason_category || '-' }}</strong></div>
           <div class="info-item"><span>行业</span><strong>{{ stockInfo.industry || '-' }}</strong></div>
-          <div class="info-item"><span>成交额</span><strong>{{ formatWanAmount(stockInfo.amount) }}</strong></div>
+          <div class="info-item"><span>成交额</span><strong>{{ stockInfo.amount ? formatWanAmount(stockInfo.amount) : formatYuanAmount(stockProfile?.price?.turnover) }}</strong></div>
+          <div class="info-item"><span>流通市值</span><strong>{{ formatYuanAmount(stockProfile?.auction?.float_market_cap) }}</strong></div>
+          <div class="info-item"><span>PE-TTM / PB</span><strong>{{ formatMetricNum(stockProfile?.valuation?.pe_ttm) }} / {{ formatMetricNum(stockProfile?.valuation?.pb_mrq) }}</strong></div>
+          <div class="info-item"><span>PS / PCF</span><strong>{{ formatMetricNum(stockProfile?.valuation?.ps_ttm) }} / {{ formatMetricNum(stockProfile?.valuation?.pcf_ttm) }}</strong></div>
+          <div class="info-item"><span>今开 / 昨收</span><strong>{{ formatPrice(stockProfile?.price?.open_price) }} / {{ formatPrice(stockProfile?.price?.prev_price) }}</strong></div>
           <div class="info-item"><span>涨停原因</span><strong>{{ stockInfo.limit_up_reason || '-' }}</strong></div>
         </div>
       </div>
@@ -196,6 +295,7 @@ import { getLimitUpDetail } from '@/api/limit-up'
 import { getOrderBook, getBigOrders, getTimeline, getKline, getCompareSeries, searchStocks } from '@/api/market'
 import { getHotRankSummary } from '@/api/hot-rank'
 import { getLiveReviewList } from '@/api/live-reviews'
+import { getStockProfileBundle } from '@/api/dragon-tiger'
 import StockIntelPanel from '@/components/StockIntelPanel.vue'
 import { useConfigStore } from '@/stores/config'
 import { useWatchlistStore } from '@/stores/watchlist'
@@ -203,6 +303,7 @@ import type { LimitUpDetail, LimitUpStatusChange } from '@/types/limit-up'
 import type { OrderBook, BigOrder, KlinePeriod, KlinePoint, CompareSeries, ComparePoint, StockSearchItem } from '@/types/market'
 import type { HotRankStockItem } from '@/types/hot-rank'
 import type { LiveReviewItem } from '@/types/live-review'
+import type { StockProfileBundle } from '@/types/dragon-tiger'
 
 const route = useRoute()
 const configStore = useConfigStore()
@@ -211,9 +312,62 @@ const stockCode = computed(() => route.params.code as string)
 
 const loading = ref(false)
 const stockInfo = ref<Partial<LimitUpDetail>>({})
+const stockProfile = ref<StockProfileBundle | null>(null)
 const timelineData = ref<LimitUpStatusChange[]>([])
 const orderBook = ref<Partial<OrderBook>>({})
 const bigOrders = ref<BigOrder[]>([])
+
+const hasLimitUpRecord = computed(() =>
+  Boolean(stockInfo.value.first_limit_up_time || stockInfo.value.limit_up_price || stockInfo.value.is_final_sealed)
+)
+const resolvedStockName = computed(
+  () => stockInfo.value.stock_name || stockProfile.value?.auction?.name || stockProfile.value?.valuation?.name || stockCode.value
+)
+const heroLastPrice = computed(
+  () => stockProfile.value?.price?.last_price ?? stockInfo.value.current_price ?? stockInfo.value.limit_up_price
+)
+const heroChangePct = computed(() => stockProfile.value?.price?.price_change_ratio_pct ?? null)
+const heroPriceClass = computed(() => {
+  const pct = heroChangePct.value
+  if (pct == null || pct === 0) return ''
+  return pct > 0 ? 'up' : 'down'
+})
+
+function formatMetricNum(val?: number | null): string {
+  if (val == null || Number.isNaN(val)) return '-'
+  return val.toFixed(2)
+}
+
+function formatSignedPctVal(val?: number | null): string {
+  if (val == null || Number.isNaN(val)) return '-'
+  return `${val > 0 ? '+' : ''}${val.toFixed(2)}%`
+}
+
+function formatSignedHands(val?: number | null): string {
+  if (val == null || Number.isNaN(val)) return '-'
+  const sign = val > 0 ? '+' : ''
+  return `${sign}${val.toFixed(0)}手`
+}
+
+function signedClass(val?: number | null): string {
+  if (val == null || val === 0) return ''
+  return val > 0 ? 'up' : 'down'
+}
+
+function formatMsDate(ms?: number | null): string {
+  if (!ms) return ''
+  const d = new Date(ms)
+  if (Number.isNaN(d.getTime())) return ''
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+function addQuickOverlay(symbol: string, name: string) {
+  showOverlay.value = true
+  addResolvedOverlaySymbol(symbol, name)
+}
 
 const chartRef = ref<HTMLElement>()
 let chart: echarts.ECharts | null = null
@@ -853,14 +1007,34 @@ function buildKlineOption() {
         symbolSize: 42,
         itemStyle: { color: KLINE_LIMIT_UP_COLOR },
         label: { formatter: '涨停', color: '#fff', fontSize: 10 },
-        data: klineData.value
-          .map((item, index) => ({ item, index }))
-          .filter(({ item }) => showLimitUpHighlight.value && isHighlightedLimitUpPoint(item))
-          .map(({ item, index }) => ({
-            name: '涨停',
-            coord: [index, item.high],
-            value: item.close
-          }))
+        data: [
+          ...klineData.value
+            .map((item, index) => ({ item, index }))
+            .filter(({ item }) => showLimitUpHighlight.value && isHighlightedLimitUpPoint(item))
+            .map(({ item, index }) => ({
+              name: '涨停',
+              coord: [index, item.high],
+              value: item.close
+            })),
+          ...(stockProfile.value?.lhb_marks || [])
+            .map(mark => {
+              const idx = dates.indexOf(mark.trade_date)
+              if (idx < 0) return null
+              const pt = klineData.value[idx]
+              const netYuan = Number(mark.net_value || 0)
+              return {
+                name: '龙虎榜',
+                coord: [idx, pt.low],
+                value: `榜 ${formatYuanAmount(netYuan)}`,
+                symbol: 'pin',
+                symbolSize: 38,
+                symbolRotate: 180,
+                itemStyle: { color: netYuan >= 0 ? '#2563eb' : '#0d9488' },
+                label: { formatter: '榜', color: '#fff', fontSize: 10 }
+              }
+            })
+            .filter(Boolean)
+        ]
       }
     },
     {
@@ -1175,14 +1349,27 @@ async function toggleWatch() {
   }
 }
 
+async function loadStockProfile() {
+  stockProfile.value = null
+  try {
+    stockProfile.value = await getStockProfileBundle(stockCode.value)
+    if (stockProfile.value?.lhb_marks?.length && renderedPeriod.value !== 'timeline') {
+      updateChart(true)
+    }
+  } catch {
+    // Non-blocking
+  }
+}
+
 async function loadCrossSignals() {
   void watchlistStore.ensureLoaded()
+  void loadStockProfile()
   getHotRankSummary(false)
     .then(res => {
       hotRankInfo.value = (res.stocks || []).find(s => s.code === stockCode.value) || null
     })
     .catch(() => {})
-  const kw = stockInfo.value.stock_name || stockCode.value
+  const kw = resolvedStockName.value || stockCode.value
   if (kw) {
     getLiveReviewList({ keyword: kw, limit: 5 })
       .then(res => {
@@ -1234,7 +1421,9 @@ onUnmounted(() => {
 
 watch(stockCode, async () => {
   await nextTick()
-  fetchData()
+  fetchData().finally(() => {
+    void loadCrossSignals()
+  })
 })
 </script>
 
@@ -1298,11 +1487,32 @@ watch(stockCode, async () => {
   align-items: flex-end;
   gap: 16px;
 
+  .price-main-block {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+  }
+
   .price-main {
     font-size: 30px;
     line-height: 1;
     font-weight: 800;
     color: #ef232a;
+
+    &.down {
+      color: #14a058;
+    }
+  }
+
+  .price-change-sub {
+    font-size: 13px;
+    font-weight: 700;
+    color: #ef232a;
+
+    &.down {
+      color: #14a058;
+    }
   }
 
   .summary-item {
@@ -1701,6 +1911,38 @@ watch(stockCode, async () => {
   .panel-header {
     align-items: flex-start;
     flex-direction: column;
+  }
+}
+
+.auction-diag-card {
+  .auction-diag-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 10px 12px 12px;
+  }
+
+  .diag-cell {
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: #f8fafc;
+    font-size: 11.5px;
+    color: #64748b;
+
+    strong {
+      display: block;
+      margin-top: 3px;
+      font-size: 13px;
+      color: #111827;
+
+      &.up {
+        color: #ef232a;
+      }
+
+      &.down {
+        color: #14a058;
+      }
+    }
   }
 }
 

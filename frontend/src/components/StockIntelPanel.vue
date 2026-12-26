@@ -2,8 +2,8 @@
   <section id="stock-intel" class="intel-panel" v-loading="loading">
     <div class="intel-header">
       <div class="intel-title">
-        <h3>同花顺五合一情报档案</h3>
-        <el-tag size="small" type="primary" effect="plain">官方数据</el-tag>
+        <h3>同花顺深度情报与财务档案</h3>
+        <el-tag size="small" type="primary" effect="plain">官方数据 + 资金流融合</el-tag>
         <el-tag v-if="riskNoticeCount > 0" size="small" type="danger" effect="dark">
           {{ riskNoticeCount }} 条风险公告
         </el-tag>
@@ -238,6 +238,105 @@
           <div ref="rankChartRef" class="rank-chart-box"></div>
         </div>
       </el-tab-pane>
+
+      <!-- Tab 5: 主力资金流向 -->
+      <el-tab-pane label="主力资金流向" name="capital_flow">
+        <div v-loading="flowLoading">
+          <div v-if="!flowLoading && flowItems.length === 0" class="empty-tip">暂无近15日主力资金流向数据</div>
+          <template v-else-if="flowItems.length > 0">
+            <div class="metric-cards-grid">
+              <div class="metric-card">
+                <span>最新主力净流</span>
+                <strong :class="numClass(flowSummary?.latest?.main_net)">
+                  {{ formatYuan(flowSummary?.latest?.main_net) }}
+                </strong>
+                <small class="muted">{{ flowSummary?.latest?.date }}</small>
+              </div>
+              <div class="metric-card">
+                <span>最新超大单</span>
+                <strong :class="numClass(flowSummary?.latest?.super_large_net)">
+                  {{ formatYuan(flowSummary?.latest?.super_large_net) }}
+                </strong>
+              </div>
+              <div class="metric-card">
+                <span>最新散户净流</span>
+                <strong :class="numClass(flowSummary?.latest?.small_net)">
+                  {{ formatYuan(flowSummary?.latest?.small_net) }}
+                </strong>
+              </div>
+              <div class="metric-card">
+                <span>近5日主力累计</span>
+                <strong :class="numClass(flowSummary?.sum_5d_main)">
+                  {{ formatYuan(flowSummary?.sum_5d_main) }}
+                </strong>
+              </div>
+              <div class="metric-card">
+                <span>近10日主力累计</span>
+                <strong :class="numClass(flowSummary?.sum_10d_main)">
+                  {{ formatYuan(flowSummary?.sum_10d_main) }}
+                </strong>
+              </div>
+            </div>
+            <div ref="flowChartRef" class="rank-chart-box" style="margin-top: 10px"></div>
+          </template>
+        </div>
+      </el-tab-pane>
+
+      <!-- Tab 6: 估值与财务体检 -->
+      <el-tab-pane label="估值与财务体检" name="financials">
+        <div v-loading="finLoading">
+          <div class="fin-toolbar">
+            <el-radio-group v-model="finPeriod" size="small" @change="loadFinancials(false)">
+              <el-radio-button value="quarterly">季报趋势</el-radio-button>
+              <el-radio-button value="annual">年报趋势</el-radio-button>
+            </el-radio-group>
+            <el-tag v-if="financials?.highlights?.report" size="small" type="info" effect="plain">
+              最新财报期 {{ financials.highlights.report }}
+            </el-tag>
+            <el-button size="small" link type="primary" @click="loadFinancials(true)">刷新财务</el-button>
+          </div>
+
+          <div v-if="financials" class="metric-cards-grid">
+            <div class="metric-card">
+              <span>营收同比</span>
+              <strong :class="numClass(financials.highlights.revenue_yoy)">
+                {{ formatPctPlain(financials.highlights.revenue_yoy) }}
+              </strong>
+            </div>
+            <div class="metric-card">
+              <span>归母净利同比</span>
+              <strong :class="numClass(financials.highlights.net_profit_yoy)">
+                {{ formatPctPlain(financials.highlights.net_profit_yoy) }}
+              </strong>
+            </div>
+            <div class="metric-card">
+              <span>销售毛利率</span>
+              <strong>{{ formatPctPlain(financials.highlights.gross_margin) }}</strong>
+            </div>
+            <div class="metric-card">
+              <span>销售净利率</span>
+              <strong :class="numClass(financials.highlights.net_margin)">
+                {{ formatPctPlain(financials.highlights.net_margin) }}
+              </strong>
+            </div>
+            <div class="metric-card">
+              <span>扣非 ROE</span>
+              <strong :class="numClass(financials.highlights.roe)">
+                {{ formatPctPlain(financials.highlights.roe) }}
+              </strong>
+            </div>
+            <div class="metric-card">
+              <span>资产负债率</span>
+              <strong :class="(financials.highlights.debt_ratio || 0) >= 70 ? 'is-down' : ''">
+                {{ formatPctPlain(financials.highlights.debt_ratio) }}
+              </strong>
+            </div>
+          </div>
+
+          <div v-if="financials?.income_trend?.length" ref="finChartRef" class="rank-chart-box" style="margin-top: 12px"></div>
+          <div v-else-if="!finLoading" class="empty-tip">暂无财务报表趋势数据</div>
+        </div>
+      </el-tab-pane>
     </el-tabs>
 
     <DepartmentDrilldownDrawer
@@ -254,9 +353,20 @@ import { Refresh } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import dayjs from 'dayjs'
 import * as echarts from 'echarts'
-import { getNoticeDetail, getStockIntelBundle } from '@/api/dragon-tiger'
+import {
+  getNoticeDetail,
+  getStockCapitalFlow,
+  getStockFinancialsBundle,
+  getStockIntelBundle
+} from '@/api/dragon-tiger'
 import DepartmentDrilldownDrawer from '@/components/DepartmentDrilldownDrawer.vue'
-import type { NoticeDetailData, StockIntelBundle } from '@/types/dragon-tiger'
+import type {
+  NoticeDetailData,
+  StockCapitalFlowItem,
+  StockCapitalFlowResponse,
+  StockFinancialsBundle,
+  StockIntelBundle
+} from '@/types/dragon-tiger'
 
 const props = defineProps<{
   stockCode: string
@@ -264,8 +374,17 @@ const props = defineProps<{
 
 const loading = ref(false)
 const loadError = ref('')
-const activeTab = ref<'anomaly_lhb' | 'notices' | 'timeline' | 'rank_trend'>('anomaly_lhb')
+const activeTab = ref<'anomaly_lhb' | 'notices' | 'timeline' | 'rank_trend' | 'capital_flow' | 'financials'>('anomaly_lhb')
 const bundle = ref<StockIntelBundle | null>(null)
+
+const flowLoading = ref(false)
+const flowData = ref<StockCapitalFlowResponse | null>(null)
+const flowItems = computed<StockCapitalFlowItem[]>(() => flowData.value?.items || [])
+const flowSummary = computed(() => flowData.value?.summary || null)
+
+const finLoading = ref(false)
+const finPeriod = ref<'quarterly' | 'annual'>('quarterly')
+const financials = ref<StockFinancialsBundle | null>(null)
 
 const expandedSeq = ref('')
 const loadingNoticeSeq = ref('')
@@ -277,6 +396,10 @@ const activeDeptName = ref('')
 
 const rankChartRef = ref<HTMLElement>()
 let rankChart: echarts.ECharts | null = null
+const flowChartRef = ref<HTMLElement>()
+let flowChart: echarts.ECharts | null = null
+const finChartRef = ref<HTMLElement>()
+let finChart: echarts.ECharts | null = null
 
 const anomalies = computed(() => bundle.value?.anomalies || [])
 const anomaliesAvailable = computed(() => bundle.value?.anomalies_available ?? true)
@@ -325,6 +448,11 @@ function formatYuan(val: number | null | undefined): string {
 function formatMs(ms?: number): string {
   if (!ms) return '—'
   return dayjs(ms).format('MM-DD HH:mm')
+}
+
+function formatPctPlain(val?: number | null): string {
+  if (val == null || Number.isNaN(val)) return '—'
+  return `${val > 0 ? '+' : ''}${val.toFixed(2)}%`
 }
 
 async function toggleNoticeDetail(seq: string) {
@@ -399,9 +527,141 @@ function renderRankChart() {
   rankChart.resize()
 }
 
+function renderFlowChart() {
+  if (!flowChartRef.value || flowItems.value.length === 0) return
+  if (!flowChart) {
+    flowChart = echarts.init(flowChartRef.value)
+  }
+  const dates = flowItems.value.map(i => i.date.slice(5))
+  const toWan = (v: number) => Number((v / 1e4).toFixed(0))
+
+  flowChart.setOption({
+    legend: { top: 0, textStyle: { fontSize: 11 } },
+    grid: { left: 56, right: 20, top: 30, bottom: 26 },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' }
+    },
+    xAxis: { type: 'category', data: dates, axisLabel: { fontSize: 11, color: '#64748b' } },
+    yAxis: {
+      type: 'value',
+      axisLabel: { fontSize: 11, color: '#64748b', formatter: '{value}万' },
+      splitLine: { lineStyle: { color: '#f1f5f9' } }
+    },
+    series: [
+      {
+        name: '主力净流(万)',
+        type: 'bar',
+        data: flowItems.value.map(i => ({
+          value: toWan(i.main_net),
+          itemStyle: { color: i.main_net >= 0 ? '#ef4444' : '#10b981' }
+        })),
+        barMaxWidth: 20
+      },
+      {
+        name: '超大单(万)',
+        type: 'line',
+        smooth: true,
+        symbolSize: 5,
+        data: flowItems.value.map(i => toWan(i.super_large_net)),
+        lineStyle: { width: 2, color: '#f59e0b' },
+        itemStyle: { color: '#f59e0b' }
+      },
+      {
+        name: '散户净流(万)',
+        type: 'line',
+        smooth: true,
+        symbolSize: 4,
+        data: flowItems.value.map(i => toWan(i.small_net)),
+        lineStyle: { width: 1.5, type: 'dashed', color: '#6366f1' },
+        itemStyle: { color: '#6366f1' }
+      }
+    ]
+  })
+  flowChart.resize()
+}
+
+function renderFinChart() {
+  const trend = financials.value?.income_trend || []
+  if (!finChartRef.value || trend.length === 0) return
+  if (!finChart) {
+    finChart = echarts.init(finChartRef.value)
+  }
+  const labels = trend.map(t => t.label)
+  const toYi = (v?: number | null) => (v != null ? Number((v / 1e8).toFixed(2)) : null)
+
+  finChart.setOption({
+    legend: { top: 0, textStyle: { fontSize: 11 } },
+    grid: { left: 54, right: 20, top: 30, bottom: 26 },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+    xAxis: { type: 'category', data: labels, axisLabel: { fontSize: 11, color: '#64748b' } },
+    yAxis: {
+      type: 'value',
+      axisLabel: { fontSize: 11, color: '#64748b', formatter: '{value}亿' },
+      splitLine: { lineStyle: { color: '#f1f5f9' } }
+    },
+    series: [
+      {
+        name: '营业收入(亿)',
+        type: 'bar',
+        barMaxWidth: 26,
+        data: trend.map(t => toYi(t.operating_income)),
+        itemStyle: { color: '#3b82f6', borderRadius: [4, 4, 0, 0] }
+      },
+      {
+        name: '归母净利润(亿)',
+        type: 'bar',
+        barMaxWidth: 26,
+        data: trend.map(t => {
+          const val = toYi(t.parent_net_profit)
+          return {
+            value: val,
+            itemStyle: { color: (val ?? 0) >= 0 ? '#ef4444' : '#10b981', borderRadius: [4, 4, 0, 0] }
+          }
+        })
+      }
+    ]
+  })
+  finChart.resize()
+}
+
+async function loadCapitalFlow() {
+  if (!props.stockCode) return
+  flowLoading.value = true
+  try {
+    flowData.value = await getStockCapitalFlow(props.stockCode, 15)
+    await nextTick()
+    renderFlowChart()
+  } catch {
+    flowData.value = null
+  } finally {
+    flowLoading.value = false
+  }
+}
+
+async function loadFinancials(force = false) {
+  if (!props.stockCode) return
+  finLoading.value = true
+  try {
+    financials.value = await getStockFinancialsBundle(props.stockCode, { period: finPeriod.value, force })
+    await nextTick()
+    renderFinChart()
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || '获取财务体检数据失败')
+  } finally {
+    finLoading.value = false
+  }
+}
+
 function handleTabChange(name: string | number) {
   if (name === 'rank_trend') {
     nextTick(() => renderRankChart())
+  } else if (name === 'capital_flow') {
+    if (!flowData.value) void loadCapitalFlow()
+    else nextTick(() => renderFlowChart())
+  } else if (name === 'financials') {
+    if (!financials.value) void loadFinancials(false)
+    else nextTick(() => renderFinChart())
   }
 }
 
@@ -410,11 +670,17 @@ async function loadIntel(force = false) {
   loading.value = true
   loadError.value = ''
   expandedSeq.value = ''
+  flowData.value = null
+  financials.value = null
   try {
     bundle.value = await getStockIntelBundle(props.stockCode, { force })
     if (activeTab.value === 'rank_trend') {
       await nextTick()
       renderRankChart()
+    } else if (activeTab.value === 'capital_flow') {
+      void loadCapitalFlow()
+    } else if (activeTab.value === 'financials') {
+      void loadFinancials(force)
     }
   } catch (err: any) {
     loadError.value = err?.response?.data?.detail || '暂未获取到同花顺情报档案'
@@ -434,6 +700,10 @@ watch(
 onUnmounted(() => {
   rankChart?.dispose()
   rankChart = null
+  flowChart?.dispose()
+  flowChart = null
+  finChart?.dispose()
+  finChart = null
 })
 </script>
 
@@ -748,6 +1018,42 @@ onUnmounted(() => {
 .rank-chart-box {
   width: 100%;
   height: 240px;
+}
+
+.fin-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.metric-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 8px;
+
+  .metric-card {
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: #fafcff;
+    border: 1px solid #edf0f5;
+    font-size: 12px;
+    color: #64748b;
+
+    strong {
+      display: block;
+      margin-top: 3px;
+      font-size: 15px;
+      color: #111827;
+    }
+
+    small {
+      display: block;
+      margin-top: 2px;
+      font-size: 11px;
+    }
+  }
 }
 
 .empty-tip {

@@ -12,7 +12,10 @@ import type {
   NoticeDetailData,
   OfficialLimitUpStatsData,
   SkyrocketItem,
+  StockCapitalFlowResponse,
+  StockFinancialsBundle,
   StockIntelBundle,
+  StockProfileBundle,
   WatchlistNoticeScanResponse,
   WatchlistPulseResponse
 } from '@/types/dragon-tiger'
@@ -81,6 +84,32 @@ export async function getStockIntelBundle(
   params?: { trade_date?: string; force?: boolean }
 ): Promise<StockIntelBundle> {
   const { data } = await api.get(`/dragon-tiger/stock/${encodeURIComponent(stockCode)}/intel`, { params })
+  return data
+}
+
+export async function getStockProfileBundle(
+  stockCode: string,
+  params?: { force?: boolean }
+): Promise<StockProfileBundle> {
+  const { data } = await api.get(`/dragon-tiger/stock/${encodeURIComponent(stockCode)}/profile`, { params })
+  return data
+}
+
+export async function getStockFinancialsBundle(
+  stockCode: string,
+  params?: { period?: 'quarterly' | 'annual'; force?: boolean }
+): Promise<StockFinancialsBundle> {
+  const { data } = await api.get(`/dragon-tiger/stock/${encodeURIComponent(stockCode)}/financials`, { params })
+  return data
+}
+
+export async function getStockCapitalFlow(
+  stockCode: string,
+  days = 15
+): Promise<StockCapitalFlowResponse> {
+  const { data } = await api.get(`/dragon-tiger/stock/${encodeURIComponent(stockCode)}/capital-flow`, {
+    params: { days }
+  })
   return data
 }
 

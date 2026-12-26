@@ -107,6 +107,39 @@ async def get_department_detail(
         _raise_http(exc)
 
 
+@router.get("/stock/{stock_code}/profile", summary="获取个股行情快照、集合竞价诊断、估值、监管异动与历史龙虎榜打点")
+async def get_stock_profile_bundle(
+    stock_code: str,
+    force: bool = Query(False),
+):
+    if not hithink_finance_service.is_configured():
+        raise HTTPException(status_code=503, detail="未配置同花顺金融数据 API Key（HITHINK_FINANCE_API_KEY）")
+    return await hithink_finance_service.get_stock_profile_bundle(stock_code, force=force)
+
+
+@router.get("/stock/{stock_code}/financials", summary="按需获取个股估值、核心财务指标与利润表趋势")
+async def get_stock_financials_bundle(
+    stock_code: str,
+    period: str = Query("quarterly", description="quarterly 季报 / annual 年报"),
+    force: bool = Query(False),
+):
+    if not hithink_finance_service.is_configured():
+        raise HTTPException(status_code=503, detail="未配置同花顺金融数据 API Key（HITHINK_FINANCE_API_KEY）")
+    return await hithink_finance_service.get_stock_financials_bundle(
+        stock_code,
+        period=period,
+        force=force,
+    )
+
+
+@router.get("/stock/{stock_code}/capital-flow", summary="获取个股近15日主力/超大单/大单/散户资金流向")
+async def get_stock_capital_flow(
+    stock_code: str,
+    days: int = Query(15, ge=5, le=30),
+):
+    return await hithink_finance_service.get_stock_capital_flow(stock_code, days=days)
+
+
 @router.get("/stock/{stock_code}/intel", summary="获取个股同花顺五合一情报档案（异动/公告/分时新闻/人气趋势/龙虎榜）")
 async def get_stock_intel_bundle(
     stock_code: str,
