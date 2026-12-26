@@ -119,6 +119,10 @@ class Settings(BaseSettings):
     # 直播复盘推送配置
     LIVE_REVIEW_PUSH_TOKEN: Optional[str] = None
 
+    # 同花顺官方金融数据 API 配置 (Hithink-Tech-Org/Financial-API)
+    HITHINK_FINANCE_API_KEY: Optional[str] = None
+    HITHINK_FINANCE_BASE_URL: str = "https://fuyao.aicubes.cn"
+
     # 日志配置
     LOG_LEVEL: str = "INFO"
     LOG_FILE: str = "./logs/app.log"

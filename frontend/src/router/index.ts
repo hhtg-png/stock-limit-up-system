@@ -58,6 +58,12 @@ const router = createRouter({
       meta: { title: '自选观察池' }
     },
     {
+      path: '/dragon-tiger',
+      name: 'DragonTiger',
+      component: () => import('@/views/DragonTiger.vue'),
+      meta: { title: '龙虎榜与竞价' }
+    },
+    {
       path: '/limit-up-classification',
       name: 'LimitUpClassification',
       component: () => import('@/views/LimitUpClassification.vue'),

@@ -45,6 +45,10 @@
               <el-icon><Star /></el-icon>
               <span>自选观察</span>
             </el-menu-item>
+            <el-menu-item index="/dragon-tiger">
+              <el-icon><Trophy /></el-icon>
+              <span>龙虎榜</span>
+            </el-menu-item>
             <el-menu-item index="/limit-up-classification">
               <el-icon><Grid /></el-icon>
               <span>涨停分类</span>
@@ -163,7 +167,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   DataBoard, PieChart, Setting,
-  Fold, Expand, Bell, TrendCharts, Calendar, Document, Grid, Collection, MoreFilled, VideoCamera, Histogram, Star
+  Fold, Expand, Bell, TrendCharts, Calendar, Document, Grid, Collection, MoreFilled, VideoCamera, Histogram, Star, Trophy
 } from '@element-plus/icons-vue'
 import zhCn from 'element-plus/dist/locale/zh-cn.mjs'
 import AlertPanel from '@/components/alert/AlertPanel.vue'
@@ -194,6 +198,7 @@ const mobileNavItems = [
   { path: '/live-review', label: '复盘', icon: VideoCamera },
   { path: '/hot-rank', label: '热榜', icon: Histogram },
   { path: '/watchlist', label: '自选', icon: Star },
+  { path: '/dragon-tiger', label: '龙虎榜', icon: Trophy },
   { path: '/limit-up-classification', label: '分类', icon: Grid },
   { path: '/dynamic-groups', label: '动态板块', icon: Collection },
   { path: '/jiege-mode', label: '交易', icon: TrendCharts },
