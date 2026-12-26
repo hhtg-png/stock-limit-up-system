@@ -1257,20 +1257,35 @@ class HiThinkFinanceService:
             if now_ts < expires_at:
                 return cached
 
+        import json as _json
+        import urllib.parse
+        import urllib.request
+
         prefix = "1" if six.startswith(("6", "9")) else "0"
         url = "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get"
-        params = {
+        query = urllib.parse.urlencode({
             "lmt": str(clamped_days),
             "klt": "101",
             "secid": f"{prefix}.{six}",
             "fields1": "f1,f2,f3,f7",
             "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63",
-        }
+        })
+        full_url = f"{url}?{query}"
+
+        def _sync_fetch() -> Dict[str, Any]:
+            req = urllib.request.Request(
+                full_url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                    "Referer": "https://data.eastmoney.com/",
+                    "Connection": "close",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                return _json.loads(resp.read().decode("utf-8"))
+
         try:
-            async with httpx.AsyncClient(timeout=8.0) as client:
-                r = await client.get(url, params=params, headers={"User-Agent": "Mozilla/5.0"})
-                r.raise_for_status()
-                payload = r.json()
+            payload = await asyncio.to_thread(_sync_fetch)
             klines = (payload.get("data") or {}).get("klines") or []
             items: List[Dict[str, Any]] = []
             for line in klines:
