@@ -1244,13 +1244,13 @@ class HiThinkFinanceService:
         }
 
     async def get_stock_capital_flow(self, stock_code: str, *, days: int = 15) -> Dict[str, Any]:
-        """Fetch individual stock daily main/super-large/large/small capital flow from Eastmoney (0 HiThink quota)."""
+        """Fetch individual stock daily main/super-large/large/small capital flow (Sina primary + Eastmoney fallback)."""
         six = from_thscode(stock_code)
         if len(six) != 6:
             return {"stock_code": six, "items": [], "summary": {}}
 
         clamped_days = min(max(days, 5), 30)
-        cache_key = f"em_fflow|{six}|{clamped_days}"
+        cache_key = f"stock_fflow|{six}|{clamped_days}"
         now_ts = time.monotonic()
         if cache_key in self._cache:
             expires_at, cached = self._cache[cache_key]
@@ -1261,39 +1261,79 @@ class HiThinkFinanceService:
         import urllib.parse
         import urllib.request
 
-        prefix = "1" if six.startswith(("6", "9")) else "0"
-        url = "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get"
-        query = urllib.parse.urlencode({
-            "lmt": str(clamped_days),
-            "klt": "101",
-            "secid": f"{prefix}.{six}",
-            "fields1": "f1,f2,f3,f7",
-            "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63",
-        })
-        full_url = f"{url}?{query}"
+        if six.startswith(("6", "9")):
+            sina_sym = f"sh{six}"
+        elif six.startswith(("4", "8", "92")):
+            sina_sym = f"bj{six}"
+        else:
+            sina_sym = f"sz{six}"
 
-        def _sync_fetch() -> Dict[str, Any]:
+        sina_url = (
+            "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+            f"MoneyFlow.ssl_qsfx_lscjfb?page=1&num={clamped_days}&sort=opendate&asc=0&daima={sina_sym}"
+        )
+
+        def _fetch_sina() -> List[Dict[str, Any]]:
             req = urllib.request.Request(
-                full_url,
-                headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                    "Referer": "https://data.eastmoney.com/",
-                    "Connection": "close",
-                },
+                sina_url,
+                headers={"User-Agent": "Mozilla/5.0", "Referer": "https://finance.sina.com.cn/"},
             )
             with urllib.request.urlopen(req, timeout=8) as resp:
-                return _json.loads(resp.read().decode("utf-8"))
+                rows = _json.loads(resp.read().decode("utf-8"))
+            if not isinstance(rows, list):
+                return []
+            parsed: List[Dict[str, Any]] = []
+            for r in reversed(rows):
+                try:
+                    r0_net = float(r.get("r0_net") or 0)
+                    r1_net = float(r.get("r1_net") or 0)
+                    r2_net = float(r.get("r2_net") or 0)
+                    r3_net = float(r.get("r3_net") or 0)
+                    main_net = r0_net + r1_net
+                    total_amt = sum(float(r.get(k) or 0) for k in ("r0", "r1", "r2", "r3"))
+                    pct_base = total_amt if total_amt > 0 else 1.0
+                    parsed.append({
+                        "date": str(r.get("opendate") or ""),
+                        "main_net": round(main_net, 2),
+                        "super_large_net": round(r0_net, 2),
+                        "large_net": round(r1_net, 2),
+                        "medium_net": round(r2_net, 2),
+                        "small_net": round(r3_net, 2),
+                        "main_pct": round((main_net / pct_base) * 100, 2),
+                        "super_large_pct": round((r0_net / pct_base) * 100, 2),
+                        "large_pct": round((r1_net / pct_base) * 100, 2),
+                        "medium_pct": round((r2_net / pct_base) * 100, 2),
+                        "small_pct": round((r3_net / pct_base) * 100, 2),
+                        "close": float(r.get("trade") or 0),
+                        "change_pct": round(float(r.get("changeratio") or 0) * 100, 2),
+                    })
+                except (TypeError, ValueError):
+                    continue
+            return parsed
 
-        try:
-            payload = await asyncio.to_thread(_sync_fetch)
+        def _fetch_eastmoney() -> List[Dict[str, Any]]:
+            prefix = "1" if six.startswith(("6", "9")) else "0"
+            query = urllib.parse.urlencode({
+                "lmt": str(clamped_days),
+                "klt": "101",
+                "secid": f"{prefix}.{six}",
+                "fields1": "f1,f2,f3,f7",
+                "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63",
+            })
+            req = urllib.request.Request(
+                f"https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?{query}",
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                payload = _json.loads(resp.read().decode("utf-8"))
             klines = (payload.get("data") or {}).get("klines") or []
-            items: List[Dict[str, Any]] = []
+            parsed: List[Dict[str, Any]] = []
             for line in klines:
                 parts = str(line).split(",")
                 if len(parts) < 13:
                     continue
                 try:
-                    items.append({
+                    parsed.append({
                         "date": parts[0],
                         "main_net": float(parts[1]),
                         "small_net": float(parts[2]),
@@ -1310,24 +1350,36 @@ class HiThinkFinanceService:
                     })
                 except (TypeError, ValueError):
                     continue
+            return parsed
 
-            latest = items[-1] if items else None
-            sum_5d = sum(x["main_net"] for x in items[-5:]) if items else 0.0
-            sum_10d = sum(x["main_net"] for x in items[-10:]) if items else 0.0
-            result = {
-                "stock_code": six,
-                "items": items,
-                "summary": {
-                    "latest": latest,
-                    "sum_5d_main": sum_5d,
-                    "sum_10d_main": sum_10d,
-                },
-            }
-            self._put_memory_cache(cache_key, result, 180)
-            return result
-        except Exception as exc:
-            logger.debug("Eastmoney capital flow skipped ({}): {}", six, exc)
-            return {"stock_code": six, "items": [], "summary": {}, "error": str(exc)}
+        items: List[Dict[str, Any]] = []
+        last_err = None
+        for fetcher in (_fetch_sina, _fetch_eastmoney):
+            try:
+                items = await asyncio.to_thread(fetcher)
+                if items:
+                    break
+            except Exception as exc:
+                last_err = str(exc)
+
+        if not items:
+            logger.debug("Capital flow fetch empty ({}): {}", six, last_err)
+            return {"stock_code": six, "items": [], "summary": {}, "error": last_err or ""}
+
+        latest = items[-1]
+        sum_5d = sum(x["main_net"] for x in items[-5:])
+        sum_10d = sum(x["main_net"] for x in items[-10:])
+        result = {
+            "stock_code": six,
+            "items": items,
+            "summary": {
+                "latest": latest,
+                "sum_5d_main": round(sum_5d, 2),
+                "sum_10d_main": round(sum_10d, 2),
+            },
+        }
+        self._put_memory_cache(cache_key, result, 180)
+        return result
 
     # ------------------------------------------------------------------
     # Aggregated / Cross-Module Helpers
