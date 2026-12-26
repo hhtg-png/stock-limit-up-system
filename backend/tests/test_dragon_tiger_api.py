@@ -204,6 +204,34 @@ class DragonTigerApiTests(unittest.TestCase):
         self.assertAlmostEqual(merged["sell_departments"][1]["sell_value"], 69791585.0)
         self.assertAlmostEqual(merged["buy_total"], 108544531.98)
         self.assertAlmostEqual(merged["sell_total"], 88948811.98 + 69791585.0)
+        self.assertEqual(merged["buy_departments"][0]["seat_tag"], "浙江活跃")
+        self.assertEqual(merged["sell_departments"][0]["seat_tag"], "机构专用")
+
+    def test_seat_nicknames_and_chip_structure(self):
+        from app.services.lhb_seat_tags import classify_chip_structure, tag_department_seat
+
+        self.assertEqual(tag_department_seat("中国银河证券股份有限公司大连黄河路证券营业部")["seat_tag"], "陈小群")
+        self.assertEqual(tag_department_seat("东方财富证券股份有限公司拉萨团结路第一证券营业部")["seat_category"], "retail")
+        self.assertEqual(tag_department_seat("中国国际金融股份有限公司上海分公司")["seat_category"], "quant")
+
+        tags_resonance = classify_chip_structure(
+            [{"name": "中国银河证券股份有限公司大连黄河路证券营业部"}],
+            [{"name": "机构专用"}],
+            org_net_value=50_000_000,
+            org_buy_num=2,
+            hot_money_net_value=30_000_000,
+        )
+        self.assertTrue(any(t["label"] == "机构+游资共振" for t in tags_resonance))
+
+        tags_lasa = classify_chip_structure(
+            [
+                {"name": "东方财富证券股份有限公司拉萨团结路第一证券营业部"},
+                {"name": "东方财富证券股份有限公司拉萨金融城南环路证券营业部"},
+            ],
+            [{"name": "机构专用"}],
+            org_net_value=-50_000_000,
+        )
+        self.assertTrue(any("拉萨接盘" in t["label"] for t in tags_lasa))
 
 
 if __name__ == "__main__":

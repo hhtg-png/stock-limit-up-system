@@ -66,6 +66,14 @@
                 <span v-if="entry.sell_total != null">卖五 <strong class="is-down">{{ formatYuan(entry.sell_total) }}</strong></span>
                 <span v-if="entry.net_total != null">龙虎榜净 <strong :class="numClass(entry.net_total)">{{ formatYuan(entry.net_total) }}</strong></span>
                 <span>机构净 <strong :class="numClass(entry.org_net_value)">{{ formatYuan(entry.org_net_value) }}</strong> ({{ entry.org_buy_num || 0 }}买/{{ entry.org_sell_num || 0 }}卖)</span>
+                <el-tooltip
+                  v-for="ct in entry.chip_tags || []"
+                  :key="ct.label"
+                  :content="ct.reason"
+                  placement="top"
+                >
+                  <el-tag size="small" :type="ct.type" effect="dark">{{ ct.label }}</el-tag>
+                </el-tooltip>
               </div>
               <div v-if="entry.explanation" class="seat-reason-tip">
                 上榜原因：{{ entry.explanation }}
@@ -76,16 +84,20 @@
                   <div v-for="(d, i) in entry.buy_departments || []" :key="`b-${i}`" class="dept-line">
                     <span class="dept-badge">买{{ i + 1 }}</span>
                     <div class="dept-info">
-                      <button
-                        v-if="isClickableDept(d.department_id)"
-                        type="button"
-                        class="dept-link"
-                        @click="openDepartment(d.department_id!, d.name)"
-                      >
-                        {{ d.name }}
-                      </button>
-                      <el-tag v-else-if="d.name === '机构专用'" size="small" type="danger" effect="light">机构专用</el-tag>
-                      <span v-else>{{ d.name }}</span>
+                      <div class="dept-name-row">
+                        <el-tag v-if="d.seat_tag" size="small" :type="seatTagType(d.seat_category)" effect="light">
+                          {{ d.seat_tag }}
+                        </el-tag>
+                        <button
+                          v-if="isClickableDept(d.department_id)"
+                          type="button"
+                          class="dept-link"
+                          @click="openDepartment(d.department_id!, d.name)"
+                        >
+                          {{ d.name }}
+                        </button>
+                        <span v-else>{{ d.name }}</span>
+                      </div>
                       <div v-if="d.buy_value != null" class="dept-amounts">
                         <span class="is-up">买 {{ formatYuan(d.buy_value) }}</span>
                         <span v-if="d.sell_value" class="is-down">卖 {{ formatYuan(d.sell_value) }}</span>
@@ -99,16 +111,20 @@
                   <div v-for="(d, i) in entry.sell_departments || []" :key="`s-${i}`" class="dept-line">
                     <span class="dept-badge">卖{{ i + 1 }}</span>
                     <div class="dept-info">
-                      <button
-                        v-if="isClickableDept(d.department_id)"
-                        type="button"
-                        class="dept-link"
-                        @click="openDepartment(d.department_id!, d.name)"
-                      >
-                        {{ d.name }}
-                      </button>
-                      <el-tag v-else-if="d.name === '机构专用'" size="small" type="success" effect="light">机构专用</el-tag>
-                      <span v-else>{{ d.name }}</span>
+                      <div class="dept-name-row">
+                        <el-tag v-if="d.seat_tag" size="small" :type="seatTagType(d.seat_category)" effect="light">
+                          {{ d.seat_tag }}
+                        </el-tag>
+                        <button
+                          v-if="isClickableDept(d.department_id)"
+                          type="button"
+                          class="dept-link"
+                          @click="openDepartment(d.department_id!, d.name)"
+                        >
+                          {{ d.name }}
+                        </button>
+                        <span v-else>{{ d.name }}</span>
+                      </div>
                       <div v-if="d.sell_value != null" class="dept-amounts">
                         <span v-if="d.buy_value" class="is-up">买 {{ formatYuan(d.buy_value) }}</span>
                         <span class="is-down">卖 {{ formatYuan(d.sell_value) }}</span>
@@ -276,6 +292,14 @@ const worstRank = computed(() => (rankTrend.value.length ? Math.max(...rankTrend
 
 function isClickableDept(depId?: string): boolean {
   return Boolean(depId && depId !== 'THS59')
+}
+
+function seatTagType(cat?: string): 'danger' | 'warning' | 'success' | 'info' | 'primary' {
+  if (cat === 'youzi') return 'danger'
+  if (cat === 'org') return 'primary'
+  if (cat === 'retail') return 'warning'
+  if (cat === 'northbound') return 'success'
+  return 'info'
 }
 
 function openDepartment(depId: string, name: string) {
@@ -556,6 +580,13 @@ onUnmounted(() => {
     flex-direction: column;
     gap: 2px;
     min-width: 0;
+  }
+
+  .dept-name-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
   }
 
   .dept-amounts {

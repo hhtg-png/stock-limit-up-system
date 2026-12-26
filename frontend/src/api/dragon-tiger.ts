@@ -13,7 +13,8 @@ import type {
   OfficialLimitUpStatsData,
   SkyrocketItem,
   StockIntelBundle,
-  WatchlistNoticeScanResponse
+  WatchlistNoticeScanResponse,
+  WatchlistPulseResponse
 } from '@/types/dragon-tiger'
 
 const api = axios.create({
@@ -149,5 +150,10 @@ export async function scanWatchlistNotices(payload: {
   force?: boolean
 }): Promise<WatchlistNoticeScanResponse> {
   const { data } = await api.post('/dragon-tiger/watchlist-notice-scan', payload)
+  return data
+}
+
+export async function getWatchlistPulse(): Promise<WatchlistPulseResponse> {
+  const { data } = await api.get('/dragon-tiger/watchlist-pulse')
   return data
 }

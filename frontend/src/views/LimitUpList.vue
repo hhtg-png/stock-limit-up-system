@@ -348,14 +348,15 @@
               </el-tag>
               <el-tooltip
                 v-if="lhbBadge(row.stock_code)"
-                :content="lhbBadge(row.stock_code)!.tooltip"
+                :content="`${lhbBadge(row.stock_code)!.tooltip}（点击直看席位明细）`"
                 placement="top"
               >
                 <el-tag
                   size="small"
                   :type="lhbBadge(row.stock_code)!.type"
                   effect="plain"
-                  class="break-mini-tag"
+                  class="break-mini-tag clickable-lhb-tag"
+                  @click.stop="openLhbDrawer(row)"
                 >
                   {{ lhbBadge(row.stock_code)!.label }}
                 </el-tag>
@@ -500,6 +501,13 @@
       :loading="loading"
       @select="handleRowClick"
     />
+
+    <DragonTigerSeatDrawer
+      v-model="lhbDrawerVisible"
+      :stock-code="lhbDrawerCode"
+      :stock-name="lhbDrawerName"
+      :trade-date="hithinkSignals?.trade_date || undefined"
+    />
   </div>
 </template>
 
@@ -518,6 +526,7 @@ import type { LimitUpRealtime } from '@/types/limit-up'
 import type { MarketBreadthResponse } from '@/types/hot-rank'
 import { getHiThinkSignalsMap } from '@/api/dragon-tiger'
 import type { HiThinkSignalsMap } from '@/types/dragon-tiger'
+import DragonTigerSeatDrawer from '@/components/DragonTigerSeatDrawer.vue'
 import MobileLimitUpCards from '@/components/stock/MobileLimitUpCards.vue'
 import { firstReseal, monitorSealTime, buildLimitUpCsv, formatLimitUpContextTime, formatOpeningChangePct, getLimitUpStatus, getTodayBoardCount, sortByYesterdayFinalSealTime, sortByOpeningChangePct, sortByLimitUpField } from '@/utils/limitUpContext'
 
@@ -527,6 +536,15 @@ const watchlistStore = useWatchlistStore()
 const marketBreadth = ref<MarketBreadthResponse | null>(null)
 const hotRankMap = ref<Record<string, { rank: number; board_count: number }>>({})
 const hithinkSignals = ref<HiThinkSignalsMap | null>(null)
+const lhbDrawerVisible = ref(false)
+const lhbDrawerCode = ref('')
+const lhbDrawerName = ref('')
+
+function openLhbDrawer(row: LimitUpRealtime) {
+  lhbDrawerCode.value = row.stock_code
+  lhbDrawerName.value = row.stock_name
+  lhbDrawerVisible.value = true
+}
 
 const loading = ref(false)
 const refreshing = ref(false)

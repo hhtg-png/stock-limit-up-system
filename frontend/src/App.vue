@@ -43,7 +43,10 @@
             </el-menu-item>
             <el-menu-item index="/watchlist">
               <el-icon><Star /></el-icon>
-              <span>自选观察</span>
+              <span class="nav-label-badge">
+                <span>自选观察</span>
+                <span v-if="watchlistBadgeCount > 0" class="nav-pill-badge">{{ watchlistBadgeCount }}</span>
+              </span>
             </el-menu-item>
             <el-menu-item index="/dragon-tiger">
               <el-icon><Trophy /></el-icon>
@@ -102,6 +105,21 @@
               <span class="current-time">{{ currentTime }}</span>
             </div>
             <div class="header-right">
+              <el-tooltip
+                v-if="watchlistBadgeCount > 0"
+                :content="watchlistPulseTooltip"
+                placement="bottom"
+              >
+                <el-button
+                  size="small"
+                  type="warning"
+                  plain
+                  round
+                  @click="router.push('/watchlist')"
+                >
+                  自选动态 {{ watchlistBadgeCount }}
+                </el-button>
+              </el-tooltip>
               <el-badge :value="alertCount" :hidden="alertCount === 0" class="alert-badge">
                 <el-button :icon="Bell" circle @click="showAlertPanel = true" />
               </el-badge>
@@ -176,6 +194,8 @@ import { useSpeech } from '@/composables/useSpeech'
 import { useAlertStore } from '@/stores/alert'
 import { useConfigStore } from '@/stores/config'
 import { getConfig, toggleAlert as toggleAlertConfig } from '@/api/config'
+import { getWatchlistPulse } from '@/api/dragon-tiger'
+import type { WatchlistPulseResponse } from '@/types/dragon-tiger'
 import dayjs from 'dayjs'
 
 const route = useRoute()
@@ -190,6 +210,25 @@ const showAlertPanel = ref(false)
 const showMobileMore = ref(false)
 const alertEnabled = ref(true)
 const currentTime = ref(dayjs().format('HH:mm:ss'))
+const watchlistPulse = ref<WatchlistPulseResponse | null>(null)
+const watchlistBadgeCount = computed(() => watchlistPulse.value?.badge_count || 0)
+const watchlistPulseTooltip = computed(() => {
+  const p = watchlistPulse.value
+  if (!p) return ''
+  const parts: string[] = []
+  if (p.lhb_hits.length > 0) parts.push(`龙虎榜 ${p.lhb_hits.length} 只`)
+  if (p.auction_hits.length > 0) parts.push(`竞价异动 ${p.auction_hits.length} 只`)
+  if (p.anomalies.length > 0) parts.push(`盘中异动 ${p.anomalies.length} 条`)
+  return parts.length > 0 ? `自选池动态：${parts.join(' · ')}（点击查看）` : '查看自选观察池'
+})
+
+const loadWatchlistPulse = () => {
+  getWatchlistPulse()
+    .then(res => {
+      if (res.configured) watchlistPulse.value = res
+    })
+    .catch(() => {})
+}
 const mobileNavItems = [
   { path: '/', label: '监控', icon: DataBoard },
   { path: '/statistics', label: '报表', icon: PieChart },
@@ -292,16 +331,24 @@ const enableMobileSpeech = () => {
 
 // 更新时间
 let timeInterval: number
+let pulseInterval: number
 onMounted(() => {
   loadAlertConfig()
+  loadWatchlistPulse()
   connect()
   timeInterval = window.setInterval(() => {
     currentTime.value = dayjs().format('HH:mm:ss')
   }, 1000)
+  pulseInterval = window.setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      loadWatchlistPulse()
+    }
+  }, 180000)
 })
 
 onUnmounted(() => {
   clearInterval(timeInterval)
+  clearInterval(pulseInterval)
 })
 </script>
 
@@ -362,6 +409,27 @@ onUnmounted(() => {
         color: #fff;
         background: #1890ff;
       }
+    }
+
+    .nav-label-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .nav-pill-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: #f59e0b;
+      color: #fff;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1;
     }
   }
 

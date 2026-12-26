@@ -11,6 +11,7 @@ from loguru import logger
 from sqlalchemy import desc, select
 
 from app.config import settings
+from app.services.lhb_seat_tags import classify_chip_structure, tag_department_seat
 from app.utils.time_utils import today_cn
 
 NOTICE_RISK_KEYWORDS: Tuple[str, ...] = (
@@ -338,6 +339,50 @@ class HiThinkFinanceService:
     # ------------------------------------------------------------------
     # Dragon-Tiger List, Limit-Up Statistics & Auction Opportunities
     # ------------------------------------------------------------------
+    async def _compute_lhb_streaks(self, current_trade_date: str) -> Dict[str, int]:
+        """Compute consecutive Dragon-Tiger appearance streaks from SQLite archive (0 API calls)."""
+        if not current_trade_date:
+            return {}
+        try:
+            from app.database import async_session_maker
+            from app.models.hithink_archive import HiThinkDailyArchive
+
+            async with async_session_maker() as session:
+                stmt = (
+                    select(HiThinkDailyArchive)
+                    .where(
+                        HiThinkDailyArchive.archive_type == "lhb_all",
+                        HiThinkDailyArchive.trade_date < current_trade_date,
+                    )
+                    .order_by(desc(HiThinkDailyArchive.trade_date))
+                    .limit(5)
+                )
+                rows = (await session.execute(stmt)).scalars().all()
+                if not rows:
+                    return {}
+                prev_sets: List[set] = []
+                for row in rows:
+                    payload = row.payload_json if isinstance(row.payload_json, dict) else {}
+                    codes = {
+                        from_thscode(item.get("ticker") or item.get("thscode") or "")
+                        for item in (payload.get("stock_items") or [])
+                    }
+                    prev_sets.append({c for c in codes if len(c) == 6})
+
+                streaks: Dict[str, int] = {}
+                for code in prev_sets[0]:
+                    cnt = 1
+                    for prev_set in prev_sets[1:]:
+                        if code in prev_set:
+                            cnt += 1
+                        else:
+                            break
+                    streaks[code] = cnt
+                return streaks
+        except Exception as exc:
+            logger.debug("Compute LHB streaks skipped: {}", exc)
+            return {}
+
     async def get_dragon_tiger_list(
         self,
         *,
@@ -347,13 +392,34 @@ class HiThinkFinanceService:
     ) -> Dict[str, Any]:
         if board_type not in ("all", "org", "hot_money"):
             raise HiThinkFinanceError("board_type 仅支持 all / org / hot_money", status_code=400)
-        return await self._request(
+        res = await self._request(
             "/api/a-share/special-data/dragon-tiger-list",
             {"board_type": board_type, "date": trade_date},
             trade_date=trade_date,
             archive_type=f"lhb_{board_type}",
             force=force,
         )
+        data = res.get("data") or {}
+        stock_items = data.get("stock_items") or []
+        resolved_date = str(data.get("trade_date") or trade_date or "")
+        if stock_items and resolved_date:
+            prev_streaks = await self._compute_lhb_streaks(resolved_date)
+            enriched_items = []
+            for item in stock_items:
+                code = from_thscode(item.get("ticker") or item.get("thscode") or "")
+                streak_days = 1 + prev_streaks.get(code, 0)
+                org_net = float(item.get("org_net_value") or 0)
+                hm_net = float(item.get("hot_money_net_value") or 0)
+                chip_hints = []
+                if streak_days >= 2:
+                    chip_hints.append(f"连榜{streak_days}日")
+                if org_net > 0 and hm_net > 0:
+                    chip_hints.append("机构+游资共振")
+                elif org_net > 0 and int(item.get("org_buy_num") or 0) >= 2:
+                    chip_hints.append(f"{int(item.get('org_buy_num'))}机构买")
+                enriched_items.append({**item, "streak_days": streak_days, "chip_hints": chip_hints})
+            return {**res, "data": {**data, "stock_items": enriched_items}}
+        return res
 
     async def _fetch_eastmoney_lhb_seats(
         self,
@@ -508,18 +574,32 @@ class HiThinkFinanceService:
 
         picked_buy = _pick_group(em_buy_rows, "BUY")
         picked_sell = _pick_group(em_sell_rows, "SELL")
-        merged_buy = _attach_amounts(entry.get("buy_departments") or [], picked_buy)
-        merged_sell = _attach_amounts(entry.get("sell_departments") or [], picked_sell)
+        merged_buy = [
+            {**d, **tag_department_seat(d.get("name", ""))}
+            for d in _attach_amounts(entry.get("buy_departments") or [], picked_buy)
+        ]
+        merged_sell = [
+            {**d, **tag_department_seat(d.get("name", ""))}
+            for d in _attach_amounts(entry.get("sell_departments") or [], picked_sell)
+        ]
 
         sample_em = (picked_buy or picked_sell or [None])[0]
         buy_total = sum(float(d.get("buy_value") or 0) for d in merged_buy) if any("buy_value" in d for d in merged_buy) else None
         sell_total = sum(float(d.get("sell_value") or 0) for d in merged_sell) if any("sell_value" in d for d in merged_sell) else None
         net_total = (buy_total - sell_total) if (buy_total is not None and sell_total is not None) else None
+        chip_tags = classify_chip_structure(
+            merged_buy,
+            merged_sell,
+            org_net_value=entry.get("org_net_value"),
+            org_buy_num=entry.get("org_buy_num"),
+            hot_money_net_value=entry.get("hot_money_net_value"),
+        )
 
         return {
             **entry,
             "buy_departments": merged_buy,
             "sell_departments": merged_sell,
+            "chip_tags": chip_tags,
             "explanation": str(sample_em.get("EXPLANATION") or "") if sample_em else entry.get("explanation"),
             "accum_amount": float(sample_em.get("ACCUM_AMOUNT") or 0) if (sample_em and sample_em.get("ACCUM_AMOUNT")) else None,
             "buy_total": buy_total,
@@ -546,14 +626,17 @@ class HiThinkFinanceService:
         data = res.get("data") or {}
         items = data.get("item") or []
         resolved_date = str(data.get("trade_date") or trade_date or "")
-        if items and resolved_date:
-            em_seats = await self._fetch_eastmoney_lhb_seats(thscode, resolved_date)
-            if em_seats["buy"] or em_seats["sell"]:
-                merged_items = [
-                    self._merge_lhb_seats(entry, em_seats["buy"], em_seats["sell"])
-                    for entry in items
-                ]
-                return {**res, "data": {**data, "item": merged_items}}
+        if items:
+            em_seats = (
+                await self._fetch_eastmoney_lhb_seats(thscode, resolved_date)
+                if resolved_date
+                else {"buy": [], "sell": []}
+            )
+            merged_items = [
+                self._merge_lhb_seats(entry, em_seats["buy"], em_seats["sell"])
+                for entry in items
+            ]
+            return {**res, "data": {**data, "item": merged_items}}
         return res
 
     async def get_department_classic_record(
@@ -1075,6 +1158,77 @@ class HiThinkFinanceService:
             "trade_date": resolved_date,
             "lhb_map": lhb_map,
             "auction_map": auction_map,
+        }
+
+    async def get_watchlist_pulse(
+        self,
+        watchlist_items: List[Dict[str, str]],
+    ) -> Dict[str, Any]:
+        """Cross-check watchlisted stocks against LHB, Auction Opportunities, and Intraday Anomalies."""
+        if not watchlist_items or not self.is_configured():
+            return {
+                "configured": self.is_configured(),
+                "watchlist_count": len(watchlist_items),
+                "trade_date": "",
+                "lhb_hits": [],
+                "auction_hits": [],
+                "anomalies": [],
+                "anomalies_available": True,
+                "badge_count": 0,
+            }
+
+        code_to_name = {
+            from_thscode(item.get("stock_code", "")): item.get("stock_name", "")
+            for item in watchlist_items
+            if len(from_thscode(item.get("stock_code", ""))) == 6
+        }
+        codes = list(code_to_name.keys())[:50]
+
+        signals = await self.get_signals_map()
+        lhb_map = signals.get("lhb_map") or {}
+        auction_map = signals.get("auction_map") or {}
+
+        lhb_hits = []
+        auction_hits = []
+        for code in codes:
+            if code in lhb_map:
+                lhb_hits.append({
+                    "stock_code": code,
+                    "stock_name": code_to_name.get(code, ""),
+                    **lhb_map[code],
+                })
+            if code in auction_map:
+                auction_hits.append({
+                    "stock_code": code,
+                    "stock_name": code_to_name.get(code, ""),
+                    **auction_map[code],
+                })
+
+        anomalies: List[Dict[str, Any]] = []
+        anomalies_available = True
+        try:
+            ano_res = await self.get_anomaly_analysis_stock(codes)
+            ano_data = ano_res.get("data") or {}
+            anomalies = ano_data.get("item") or []
+            anomalies_available = bool(ano_data.get("available", True))
+        except Exception as exc:
+            logger.debug("watchlist pulse anomalies skipped: {}", exc)
+
+        hit_codes = (
+            {x["stock_code"] for x in lhb_hits}
+            | {x["stock_code"] for x in auction_hits}
+            | {from_thscode(x.get("thscode", "")) for x in anomalies}
+        )
+
+        return {
+            "configured": True,
+            "watchlist_count": len(codes),
+            "trade_date": signals.get("trade_date") or "",
+            "lhb_hits": lhb_hits,
+            "auction_hits": auction_hits,
+            "anomalies": anomalies,
+            "anomalies_available": anomalies_available,
+            "badge_count": len(hit_codes),
         }
 
     async def archive_daily_checkpoints(

@@ -1,9 +1,13 @@
 """HiThink official Financial-API routes: Dragon-Tiger, Department, Anomalies, Skyrocket, Notices, Flash, Topics."""
 from typing import List, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.database import get_db
+from app.models.watchlist import WatchlistItem
 from app.services.hithink_finance_service import HiThinkFinanceError, hithink_finance_service
 
 router = APIRouter()
@@ -44,6 +48,13 @@ async def get_signals_map(
     trade_date: Optional[str] = Query(None, description="交易日期 YYYY-MM-DD"),
 ):
     return await hithink_finance_service.get_signals_map(trade_date=trade_date)
+
+
+@router.get("/watchlist-pulse", summary="获取自选池实时异动、龙虎榜与竞价提醒脉冲")
+async def get_watchlist_pulse(db: AsyncSession = Depends(get_db)):
+    rows = (await db.execute(select(WatchlistItem))).scalars().all()
+    items = [{"stock_code": r.stock_code, "stock_name": r.stock_name} for r in rows]
+    return await hithink_finance_service.get_watchlist_pulse(items)
 
 
 @router.get("/list", summary="获取同花顺官方龙虎榜（全部/机构/游资）")

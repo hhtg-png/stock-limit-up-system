@@ -37,6 +37,66 @@
       </div>
     </div>
 
+    <!-- 自选动态脉冲条（盘中异动 + 龙虎榜 + 竞价机会） -->
+    <div
+      v-if="pulse && (pulse.lhb_hits.length > 0 || pulse.auction_hits.length > 0 || pulse.anomalies.length > 0)"
+      class="pulse-panel"
+    >
+      <div class="pulse-head">
+        <strong>自选股实时异动与资金动态</strong>
+        <el-tag v-if="pulse.trade_date" size="small" type="info" effect="plain">{{ pulse.trade_date }}</el-tag>
+        <el-tag v-if="pulse.lhb_hits.length > 0" size="small" type="primary" effect="light">
+          龙虎榜 {{ pulse.lhb_hits.length }} 只
+        </el-tag>
+        <el-tag v-if="pulse.auction_hits.length > 0" size="small" type="danger" effect="light">
+          竞价异动 {{ pulse.auction_hits.length }} 只
+        </el-tag>
+        <el-tag v-if="pulse.anomalies.length > 0" size="small" type="warning" effect="light">
+          盘中异动 {{ pulse.anomalies.length }} 条
+        </el-tag>
+      </div>
+
+      <div v-if="pulse.lhb_hits.length > 0" class="pulse-row">
+        <span class="pulse-label">龙虎榜（点看席位）：</span>
+        <el-tag
+          v-for="hit in pulse.lhb_hits"
+          :key="`lhb-${hit.stock_code}`"
+          size="small"
+          :type="hit.net_value >= 0 ? 'danger' : 'success'"
+          effect="plain"
+          class="pulse-chip"
+          @click="openSeatDrawer(hit.stock_code, hit.stock_name)"
+        >
+          {{ hit.stock_name || hit.stock_code }} · {{ hit.tag }} ({{ formatYuan(hit.net_value) }})
+        </el-tag>
+      </div>
+
+      <div v-if="pulse.auction_hits.length > 0" class="pulse-row">
+        <span class="pulse-label">集合竞价：</span>
+        <el-tag
+          v-for="hit in pulse.auction_hits"
+          :key="`auc-${hit.stock_code}`"
+          size="small"
+          type="danger"
+          effect="light"
+          class="pulse-chip"
+          @click="router.push(`/stock/${hit.stock_code}`)"
+        >
+          {{ hit.stock_name || hit.stock_code }} · {{ hit.warn_name }}
+        </el-tag>
+      </div>
+
+      <div v-if="pulse.anomalies.length > 0" class="pulse-anomalies">
+        <div v-for="(ano, aIdx) in pulse.anomalies" :key="aIdx" class="pulse-ano-item">
+          <a class="code-text" @click="router.push(`/stock/${ano.thscode.split('.')[0]}`)">
+            {{ ano.stock_name }} ({{ ano.thscode.split('.')[0] }})
+          </a>
+          <el-tag v-if="ano.tag_name" size="small" type="danger" effect="light">{{ ano.tag_name }}</el-tag>
+          <span class="pulse-ano-text">{{ ano.analysis_content }}</span>
+        </div>
+      </div>
+    </div>
+
     <!-- 一键公告扫雷结果卡片 -->
     <div v-if="scanResult" class="scan-panel">
       <div class="scan-header">
@@ -108,14 +168,21 @@
               <el-tag v-else-if="row.hot_rank" size="small" type="warning" effect="plain">
                 热#{{ row.hot_rank }}
               </el-tag>
-              <el-tag
+              <el-tooltip
                 v-if="signalsMap?.lhb_map?.[row.stock_code]"
-                size="small"
-                :type="signalsMap.lhb_map[row.stock_code].net_value >= 0 ? 'primary' : 'success'"
-                effect="plain"
+                content="点击查看该股龙虎榜买卖五席位金额明细"
+                placement="top"
               >
-                {{ signalsMap.lhb_map[row.stock_code].tag }}
-              </el-tag>
+                <el-tag
+                  size="small"
+                  :type="signalsMap.lhb_map[row.stock_code].net_value >= 0 ? 'primary' : 'success'"
+                  effect="plain"
+                  class="clickable-tag"
+                  @click.stop="openSeatDrawer(row.stock_code, row.stock_name)"
+                >
+                  {{ signalsMap.lhb_map[row.stock_code].tag }}
+                </el-tag>
+              </el-tooltip>
               <el-tag
                 v-if="signalsMap?.auction_map?.[row.stock_code]"
                 size="small"
@@ -200,6 +267,13 @@
         </el-table-column>
       </el-table>
     </div>
+
+    <DragonTigerSeatDrawer
+      v-model="seatDrawerVisible"
+      :stock-code="seatStockCode"
+      :stock-name="seatStockName"
+      :trade-date="signalsMap?.trade_date || undefined"
+    />
   </div>
 </template>
 
@@ -208,10 +282,11 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Plus, Refresh, Warning } from '@element-plus/icons-vue'
-import { getHiThinkSignalsMap, scanWatchlistNotices } from '@/api/dragon-tiger'
+import { getHiThinkSignalsMap, getWatchlistPulse, scanWatchlistNotices } from '@/api/dragon-tiger'
+import DragonTigerSeatDrawer from '@/components/DragonTigerSeatDrawer.vue'
 import { getWatchlistWithQuotes, type WatchlistQuoteItem } from '@/api/watchlist'
 import { useWatchlistStore } from '@/stores/watchlist'
-import type { HiThinkSignalsMap, WatchlistNoticeScanResponse } from '@/types/dragon-tiger'
+import type { HiThinkSignalsMap, WatchlistNoticeScanResponse, WatchlistPulseResponse } from '@/types/dragon-tiger'
 
 const router = useRouter()
 const watchlistStore = useWatchlistStore()
@@ -221,7 +296,26 @@ const selectedGroup = ref('')
 const quickCode = ref('')
 const items = ref<WatchlistQuoteItem[]>([])
 const signalsMap = ref<HiThinkSignalsMap | null>(null)
+const pulse = ref<WatchlistPulseResponse | null>(null)
+const seatDrawerVisible = ref(false)
+const seatStockCode = ref('')
+const seatStockName = ref('')
 const scanningNotices = ref(false)
+
+const openSeatDrawer = (code: string, name?: string) => {
+  seatStockCode.value = code
+  seatStockName.value = name || ''
+  seatDrawerVisible.value = true
+}
+
+const formatYuan = (val: number | null | undefined): string => {
+  if (val == null || Number.isNaN(val)) return '—'
+  const abs = Math.abs(val)
+  const sign = val < 0 ? '-' : ''
+  if (abs >= 1e8) return `${sign}${(abs / 1e8).toFixed(2)}亿`
+  if (abs >= 1e4) return `${sign}${(abs / 1e4).toFixed(0)}万`
+  return `${sign}${abs.toFixed(0)}`
+}
 const scanResult = ref<WatchlistNoticeScanResponse | null>(null)
 const showAllRecentNotices = ref(false)
 let timer: number | null = null
@@ -255,6 +349,11 @@ const loadSignals = () => {
   getHiThinkSignalsMap()
     .then(res => {
       if (res.configured) signalsMap.value = res
+    })
+    .catch(() => {})
+  getWatchlistPulse()
+    .then(res => {
+      if (res.configured) pulse.value = res
     })
     .catch(() => {})
 }
@@ -394,6 +493,65 @@ onUnmounted(() => {
   .quick-code-input {
     width: 170px;
   }
+}
+
+.pulse-panel {
+  background: #fff;
+  border: 1px solid #dbeafe;
+  border-radius: 8px;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+
+  .pulse-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 13.5px;
+    color: #1e293b;
+  }
+
+  .pulse-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 12.5px;
+  }
+
+  .pulse-label {
+    color: #64748b;
+  }
+
+  .pulse-chip {
+    cursor: pointer;
+  }
+
+  .pulse-anomalies {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 4px;
+    border-top: 1px dashed #e2e8f0;
+  }
+
+  .pulse-ano-item {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 12.5px;
+  }
+
+  .pulse-ano-text {
+    color: #334155;
+  }
+}
+
+.clickable-tag {
+  cursor: pointer;
 }
 
 .scan-panel {

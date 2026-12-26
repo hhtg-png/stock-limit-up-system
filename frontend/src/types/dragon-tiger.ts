@@ -24,6 +24,8 @@ export interface DragonTigerStockItem {
   hot_money_net_rate?: number | null
   hot_money_item_net_value?: number | null
   hot_money_item_net_rate?: number | null
+  streak_days?: number
+  chip_hints?: string[]
 }
 
 export interface DragonTigerHotMoneyGroup {
@@ -45,12 +47,20 @@ export interface DragonTigerListData {
 export interface DragonTigerDepartment {
   department_id?: string
   name: string
+  seat_tag?: string
+  seat_category?: 'org' | 'northbound' | 'retail' | 'quant' | 'youzi' | ''
   buy_value?: number | null
   sell_value?: number | null
   net_value?: number | null
   buy_ratio?: number | null
   sell_ratio?: number | null
   rise_prob_3day?: number | null
+}
+
+export interface ChipStructureTag {
+  label: string
+  type: 'danger' | 'warning' | 'success' | 'info' | 'primary'
+  reason: string
 }
 
 export interface DragonTigerStockInstitutionEntry {
@@ -62,6 +72,7 @@ export interface DragonTigerStockInstitutionEntry {
   buy_total?: number | null
   sell_total?: number | null
   net_total?: number | null
+  chip_tags?: ChipStructureTag[]
   org_buy_value?: number | null
   org_sell_value?: number | null
   org_net_value?: number | null
@@ -320,4 +331,29 @@ export interface WatchlistNoticeScanResponse {
   risk_items: WatchlistNoticeScanItem[]
   recent_items: WatchlistNoticeScanItem[]
   errors: Record<string, string>
+}
+
+export interface WatchlistPulseResponse {
+  configured: boolean
+  watchlist_count: number
+  trade_date: string
+  lhb_hits: {
+    stock_code: string
+    stock_name: string
+    net_value: number
+    org_net_value: number
+    hot_money_net_value: number
+    reason: string
+    tag: string
+  }[]
+  auction_hits: {
+    stock_code: string
+    stock_name: string
+    warn_name: string
+    bid_change_ratio?: number | null
+    bid_amount?: number | null
+  }[]
+  anomalies: AnomalyItem[]
+  anomalies_available: boolean
+  badge_count: number
 }
