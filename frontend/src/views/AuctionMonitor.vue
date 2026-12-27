@@ -19,12 +19,28 @@
         </div>
 
         <el-radio-group v-model="zoneLayoutMode" size="small" class="layout-switch">
-          <el-radio-button value="compact">今日红绿</el-radio-button>
           <el-radio-button value="three_day">3日对比</el-radio-button>
+          <el-radio-button value="compact">今日红绿</el-radio-button>
         </el-radio-group>
+
+        <span v-if="liveAuctionWindow" class="live-status-pill is-live">
+          <i class="pulse-dot" />09:15-09:25 竞价实时中
+        </span>
+        <span v-else class="live-status-pill">
+          盘后回放 · 含 09:15/20/25 演进
+        </span>
       </div>
 
       <div class="top-right">
+        <div class="auto-refresh-ctrl">
+          <el-switch
+            v-model="autoRefresh"
+            size="small"
+            active-text="5秒实时"
+            @change="handleAutoRefreshToggle"
+          />
+          <span v-if="autoRefresh" class="countdown-tag">{{ countdownSec }}s</span>
+        </div>
         <el-switch
           v-model="darkMode"
           size="small"
@@ -32,9 +48,9 @@
           inactive-text="亮色"
           @change="persistTheme"
         />
-        <el-tooltip content="立即采样当前竞价节点至本地数据库（工作日 09:15/09:20/09:25 自动执行）" placement="bottom">
+        <el-tooltip content="回填并落库当日 09:15/09:20/09:25 三节点竞价演进至本地数据库（工作日 09:15/20/25/26 自动保存，供多日对比）" placement="bottom">
           <el-button size="small" :loading="capturing" @click="handleManualCapture">
-            采样落库
+            落库三节点
           </el-button>
         </el-tooltip>
         <el-button size="small" type="primary" :icon="Refresh" :loading="overviewLoading || rankingLoading" @click="refreshAll(true)">
@@ -121,7 +137,15 @@
                   >
                     {{ c }}
                   </span>
-                  <span v-if="item.withdraw_warning" class="mini-warn">9:20撤单</span>
+                  <span v-if="item.withdraw_warning" class="mini-warn">撤</span>
+                  <button
+                    type="button"
+                    class="curve-btn"
+                    title="查看 09:15-09:25 实时逐笔竞价曲线"
+                    @click.stop="openTickDrawer(item.stock_code, item.stock_name)"
+                  >
+                    曲线
+                  </button>
                 </div>
 
                 <div v-if="zone.has_checkpoints" class="zone-row-metrics cols-4">
@@ -196,6 +220,14 @@
                   >
                     {{ c }}
                   </span>
+                  <button
+                    type="button"
+                    class="curve-btn"
+                    title="查看 09:15-09:25 实时逐笔竞价曲线"
+                    @click.stop="openTickDrawer(item.stock_code, item.stock_name)"
+                  >
+                    曲线
+                  </button>
                 </div>
 
                 <div v-if="greenZone.has_checkpoints" class="zone-row-metrics cols-4">
@@ -307,6 +339,14 @@
                   </div>
                   <div class="rank-code-line">
                     <span class="code-mono">{{ row.stock_code }}</span>
+                    <button
+                      type="button"
+                      class="curve-btn is-inline"
+                      title="查看 09:15-09:25 逐笔竞价曲线"
+                      @click.stop="openTickDrawer(row.stock_code, row.stock_name)"
+                    >
+                      曲线
+                    </button>
                     <span v-if="row.warn_name && !row.board_label" class="warn-mini">{{ row.warn_name }}</span>
                   </div>
                 </div>
@@ -385,15 +425,22 @@
       :stock-name="lhbDrawerName"
       :trade-date="lhbDrawerDate"
     />
+
+    <AuctionTickDrawer
+      v-model="tickDrawerVisible"
+      :stock-code="tickDrawerCode"
+      :stock-name="tickDrawerName"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Refresh, Search, Star, StarFilled } from '@element-plus/icons-vue'
 import {
+  backfillAuctionTicks,
   captureAuctionCheckpoint,
   getAuctionOverview,
   getAuctionRanking,
@@ -402,6 +449,7 @@ import {
   type AuctionRankingRow,
   type AuctionRankingTab
 } from '@/api/auction-monitor'
+import AuctionTickDrawer from '@/components/AuctionTickDrawer.vue'
 import DragonTigerSeatDrawer from '@/components/DragonTigerSeatDrawer.vue'
 import { useWatchlistStore } from '@/stores/watchlist'
 
@@ -411,7 +459,8 @@ const watchlistStore = useWatchlistStore()
 const THEME_KEY = 'auction-monitor-theme-v2'
 // Default to light theme so it blends cleanly with the site header; dark mode is 1-click and fully themed
 const darkMode = ref(localStorage.getItem(THEME_KEY) === 'dark')
-const zoneLayoutMode = ref<'compact' | 'three_day'>(window.innerWidth >= 1660 ? 'three_day' : 'compact')
+// Default to 3-day comparison so T / T-1 / T-2 Red + Green are immediately visible side-by-side
+const zoneLayoutMode = ref<'compact' | 'three_day'>('three_day')
 
 const overviewLoading = ref(false)
 const rankingLoading = ref(false)
@@ -422,6 +471,15 @@ const availableDates = ref<string[]>([])
 const benchmark = ref<AuctionBenchmarkItem[]>([])
 const redZones = ref<AuctionDayZone[]>([])
 const greenZone = ref<AuctionDayZone | null>(null)
+const liveAuctionWindow = ref(false)
+const autoRefresh = ref(false)
+const countdownSec = ref(5)
+let autoRefreshTimer: ReturnType<typeof setInterval> | null = null
+let userToggledAutoRefresh = false
+
+const tickDrawerVisible = ref(false)
+const tickDrawerCode = ref('')
+const tickDrawerName = ref('')
 
 const displayedRedZones = computed(() =>
   zoneLayoutMode.value === 'compact' ? redZones.value.slice(0, 1) : redZones.value
@@ -541,6 +599,43 @@ function openLhbDrawer(row: AuctionRankingRow) {
   lhbDrawerVisible.value = true
 }
 
+function openTickDrawer(code: string, name?: string) {
+  tickDrawerCode.value = code
+  tickDrawerName.value = name || code
+  tickDrawerVisible.value = true
+}
+
+function stopAutoRefreshTimer() {
+  if (autoRefreshTimer) {
+    clearInterval(autoRefreshTimer)
+    autoRefreshTimer = null
+  }
+}
+
+function startAutoRefreshTimer() {
+  stopAutoRefreshTimer()
+  countdownSec.value = 5
+  autoRefreshTimer = setInterval(() => {
+    if (countdownSec.value > 1) {
+      countdownSec.value -= 1
+      return
+    }
+    countdownSec.value = 5
+    if (!overviewLoading.value && !rankingLoading.value) {
+      void refreshAll(true)
+    }
+  }, 1000)
+}
+
+function handleAutoRefreshToggle() {
+  userToggledAutoRefresh = true
+  if (autoRefresh.value) {
+    startAutoRefreshTimer()
+  } else {
+    stopAutoRefreshTimer()
+  }
+}
+
 async function toggleStar(code: string, name: string) {
   try {
     const added = await watchlistStore.toggle(code, name, 'auction-monitor')
@@ -604,6 +699,11 @@ async function loadOverview(force = false) {
     benchmark.value = res.benchmark || []
     redZones.value = res.red_zones || []
     greenZone.value = res.green_zone || null
+    liveAuctionWindow.value = Boolean(res.live_auction_window)
+    if (liveAuctionWindow.value && !userToggledAutoRefresh && !autoRefresh.value) {
+      autoRefresh.value = true
+      startAutoRefreshTimer()
+    }
   } catch (err: any) {
     ElMessage.error(err?.response?.data?.detail || '加载集合竞价总览失败')
   } finally {
@@ -660,14 +760,23 @@ function handleDateChange() {
 async function handleManualCapture() {
   capturing.value = true
   try {
-    const res = await captureAuctionCheckpoint({
-      checkpoint: '0925',
+    const res = await backfillAuctionTicks({
       trade_date: selectedDate.value || undefined
     })
-    ElMessage.success(`已完成 09:25 节点采样落库（${res.captured} 只标的）`)
+    if (res.skipped) {
+      const cap = await captureAuctionCheckpoint({
+        checkpoint: '0925',
+        trade_date: selectedDate.value || undefined
+      })
+      ElMessage.success(`已完成 ${cap.trade_date || selectedDate.value} 09:25 节点采样（${cap.captured} 只）`)
+    } else {
+      ElMessage.success(
+        `已回填并落库 ${res.trade_date} 09:15/09:20/09:25 三节点（${res.stocks_processed} 只标的，共 ${res.rows_saved} 条记录）`
+      )
+    }
     await refreshAll(true)
   } catch (err: any) {
-    ElMessage.error(err?.response?.data?.detail || '采样落库失败')
+    ElMessage.error(err?.response?.data?.detail || '三节点落库失败')
   } finally {
     capturing.value = false
   }
@@ -681,6 +790,10 @@ async function refreshAll(force = false) {
 onMounted(() => {
   void watchlistStore.ensureLoaded()
   void refreshAll(false)
+})
+
+onBeforeUnmount(() => {
+  stopAutoRefreshTimer()
 })
 </script>
 
@@ -881,12 +994,13 @@ onMounted(() => {
   align-items: start;
 
   &.mode-three-day {
-    grid-template-columns: minmax(620px, 1.25fr) minmax(460px, 1fr);
+    grid-template-columns: minmax(630px, 1.42fr) minmax(440px, 1fr);
   }
 }
 
 .zones-panel {
   min-width: 0;
+  overflow-x: auto;
 }
 
 .zones-grid {
@@ -898,7 +1012,7 @@ onMounted(() => {
   }
 
   &.grid-4 {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(150px, 1fr));
   }
 }
 
@@ -1043,7 +1157,7 @@ onMounted(() => {
 
   .mini-warn {
     font-size: 10px;
-    padding: 0 4px;
+    padding: 0 3px;
     border-radius: 3px;
     background: rgba(245, 158, 11, 0.22);
     color: #d97706;
@@ -1051,9 +1165,28 @@ onMounted(() => {
     flex-shrink: 0;
   }
 
+  .curve-btn {
+    margin-left: auto;
+    flex-shrink: 0;
+    border: 1px solid var(--border-color);
+    background: var(--bg-subtle);
+    color: #2563eb;
+    border-radius: 3px;
+    padding: 0 4px;
+    font-size: 10px;
+    line-height: 16px;
+    cursor: pointer;
+
+    &:hover {
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #fff;
+    }
+  }
+
   .zone-row-metrics {
     display: grid;
-    font-size: 11.5px;
+    font-size: 10.5px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 
     &.cols-4 {
@@ -1216,7 +1349,72 @@ onMounted(() => {
     .warn-mini {
       color: #d97706;
     }
+
+    .curve-btn.is-inline {
+      border: 1px solid var(--border-color);
+      background: var(--bg-subtle);
+      color: #2563eb;
+      border-radius: 3px;
+      padding: 0 4px;
+      font-size: 10px;
+      line-height: 15px;
+      cursor: pointer;
+
+      &:hover {
+        background: #2563eb;
+        border-color: #2563eb;
+        color: #fff;
+      }
+    }
   }
+}
+
+.live-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+
+  &.is-live {
+    background: rgba(220, 38, 38, 0.14);
+    border-color: rgba(220, 38, 38, 0.35);
+    color: #dc2626;
+  }
+
+  .pulse-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #dc2626;
+    display: inline-block;
+    animation: livePulse 1.3s infinite;
+  }
+}
+
+.auto-refresh-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+
+  .countdown-tag {
+    font-size: 11px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #2563eb;
+    font-weight: 700;
+    min-width: 22px;
+  }
+}
+
+@keyframes livePulse {
+  0% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.8); }
+  100% { opacity: 1; transform: scale(1); }
 }
 
 .two-line-num {

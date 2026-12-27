@@ -61,6 +61,104 @@ class AuctionMonitorApiTests(unittest.TestCase):
             self.assertEqual(r3.status_code, 200)
             self.assertEqual(r3.json()["captured"], 45)
 
+        fake_ticks = {
+            "stock_code": "002104",
+            "stock_name": "恒宝股份",
+            "pre_close": 10.0,
+            "ticks": [
+                {"time": "09:15:54", "price": 10.5, "pct": 5.0, "volume_hands": 1000, "amount_yuan": 1050000.0},
+                {"time": "09:20:00", "price": 10.8, "pct": 8.0, "volume_hands": 2000, "amount_yuan": 2160000.0},
+                {"time": "09:25:00", "price": 11.0, "pct": 10.0, "volume_hands": 3000, "amount_yuan": 3300000.0},
+            ],
+            "checkpoints": {
+                "0915": {"time": "09:15:54", "price": 10.5, "pct": 5.0, "amount_yuan": 1050000.0},
+                "0920": {"time": "09:20:00", "price": 10.8, "pct": 8.0, "amount_yuan": 2160000.0},
+                "0925": {"time": "09:25:00", "price": 11.0, "pct": 10.0, "amount_yuan": 3300000.0},
+            },
+        }
+        with patch(
+            "app.api.v1.auction_monitor.auction_monitor_service.fetch_stock_auction_ticks",
+            new=AsyncMock(return_value=fake_ticks),
+        ):
+            r4 = self.client.get("/api/v1/auction-monitor/ticks/002104")
+            self.assertEqual(r4.status_code, 200)
+            self.assertEqual(len(r4.json()["ticks"]), 3)
+            self.assertEqual(r4.json()["checkpoints"]["0920"]["pct"], 8.0)
+
+        with patch(
+            "app.api.v1.auction_monitor.auction_monitor_service.backfill_ticks_to_checkpoints",
+            new=AsyncMock(return_value={"trade_date": "2026-12-25", "stocks_processed": 40, "rows_saved": 120}),
+        ):
+            r5 = self.client.post("/api/v1/auction-monitor/backfill-ticks")
+            self.assertEqual(r5.status_code, 200)
+            self.assertEqual(r5.json()["rows_saved"], 120)
+
+    def test_get_overview_service_with_tick_enrichment(self):
+        import asyncio
+        from app.services.auction_monitor_service import AuctionMonitorService
+
+        svc = AuctionMonitorService()
+        fake_universe = {
+            "active_date": "2026-12-25",
+            "prev_date": "2026-12-24",
+            "lhb_date": "2026-12-25",
+            "rows": {
+                "002104": {
+                    "stock_code": "002104",
+                    "stock_name": "恒宝股份",
+                    "is_auction_limit_up": True,
+                    "is_auction_limit_down": False,
+                    "warn_types_list": ["68710"],
+                    "auction_pct": 10.0,
+                    "auction_amount": 2.8e8,
+                    "seal_amount_yuan": 2.8e8,
+                    "seal_0915": None,
+                    "seal_0920": None,
+                    "seal_0925": 2.8e8,
+                },
+                "000999": {
+                    "stock_code": "000999",
+                    "stock_name": "跌停测试",
+                    "is_auction_limit_up": False,
+                    "is_auction_limit_down": True,
+                    "warn_types_list": ["68711"],
+                    "auction_pct": -10.0,
+                    "auction_amount": 1.2e7,
+                    "seal_amount_yuan": 5.0e7,
+                    "seal_0915": None,
+                    "seal_0920": None,
+                    "seal_0925": 5.0e7,
+                },
+            },
+        }
+        fake_tick = {
+            "stock_code": "002104",
+            "ticks": [],
+            "checkpoints": {
+                "0915": {"amount_yuan": 1.2e7, "pct": 10.0},
+                "0920": {"amount_yuan": 2.1e7, "pct": 10.0},
+                "0925": {"amount_yuan": 2.8e8, "pct": 10.0},
+            },
+        }
+        with (
+            patch.object(
+                svc,
+                "_resolve_active_and_prev_dates",
+                new=AsyncMock(return_value=("2026-12-25", ["2026-12-25"], "2026-12-24", ["2026-12-25", "2026-12-24"])),
+            ),
+            patch.object(svc, "_get_daily_universe", new=AsyncMock(return_value=fake_universe)),
+            patch.object(svc, "fetch_stock_auction_ticks", new=AsyncMock(return_value=fake_tick)),
+            patch("app.services.auction_monitor_service.hithink_finance_service.is_configured", return_value=False),
+        ):
+            out = asyncio.run(svc.get_overview(None))
+            self.assertEqual(len(out["red_zones"]), 1)
+            self.assertEqual(len(out["red_zones"][0]["items"]), 1)
+            self.assertTrue(out["red_zones"][0]["has_checkpoints"])
+            self.assertEqual(out["red_zones"][0]["items"][0]["seal_0915"], 1.2e7)
+            self.assertEqual(out["red_zones"][0]["items"][0]["seal_0920"], 2.1e7)
+            self.assertEqual(len(out["green_zone"]["items"]), 1)
+            self.assertTrue(out["green_zone"]["has_checkpoints"])
+
 
 if __name__ == "__main__":
     unittest.main()

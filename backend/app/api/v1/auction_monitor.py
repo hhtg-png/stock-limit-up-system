@@ -45,6 +45,14 @@ async def get_auction_ranking(
     )
 
 
+@router.get("/ticks/{stock_code}", summary="获取个股 09:15-09:25 集合竞价逐笔演进曲线")
+async def get_stock_auction_ticks(
+    stock_code: str,
+    force: bool = Query(False),
+):
+    return await auction_monitor_service.fetch_stock_auction_ticks(stock_code, force=force)
+
+
 @router.post("/capture", summary="手动采样并归档指定竞价节点（0915/0920/0925）")
 async def capture_auction_checkpoint(
     checkpoint: str = Query("0925", description="0915 / 0920 / 0925"),
@@ -56,5 +64,16 @@ async def capture_auction_checkpoint(
     return await auction_monitor_service.capture_checkpoint(
         db,
         checkpoint=checkpoint,
+        trade_date=trade_date,
+    )
+
+
+@router.post("/backfill-ticks", summary="回填当日 09:15/09:20/09:25 竞价逐笔三节点至 SQLite（供多日对比）")
+async def backfill_auction_ticks(
+    trade_date: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    return await auction_monitor_service.backfill_ticks_to_checkpoints(
+        db,
         trade_date=trade_date,
     )

@@ -33,6 +33,9 @@ export interface AuctionZoneRow {
   seal_0915?: number | null
   seal_0920?: number | null
   seal_0925?: number | null
+  pct_0915?: number | null
+  pct_0920?: number | null
+  pct_0925?: number | null
   auction_pct?: number | null
   auction_amount?: number | null
   auction_unmatched?: number | null
@@ -56,10 +59,35 @@ export interface AuctionDayZone {
 export interface AuctionOverviewResponse {
   configured: boolean
   active_date: string
+  latest_date?: string
+  live_auction_window?: boolean
+  server_time?: string
   available_dates: string[]
   benchmark: AuctionBenchmarkItem[]
   red_zones: AuctionDayZone[]
   green_zone: AuctionDayZone
+}
+
+export interface AuctionTickPoint {
+  time: string
+  price: number
+  pct: number | null
+  volume_hands: number
+  amount_yuan: number
+}
+
+export interface AuctionTicksResponse {
+  stock_code: string
+  stock_name?: string
+  pre_close?: number | null
+  live_auction_window?: boolean
+  server_time?: string
+  ticks: AuctionTickPoint[]
+  checkpoints: {
+    '0915'?: AuctionTickPoint | null
+    '0920'?: AuctionTickPoint | null
+    '0925'?: AuctionTickPoint | null
+  }
 }
 
 export interface AuctionRankingRow {
@@ -123,5 +151,28 @@ export async function captureAuctionCheckpoint(params?: {
   trade_date?: string
 }): Promise<{ captured: number; checkpoint: string; trade_date?: string }> {
   const { data } = await api.post('/auction-monitor/capture', null, { params })
+  return data
+}
+
+export async function getStockAuctionTicks(
+  stockCode: string,
+  force = false
+): Promise<AuctionTicksResponse> {
+  const { data } = await api.get(`/auction-monitor/ticks/${stockCode}`, {
+    params: { force }
+  })
+  return data
+}
+
+export async function backfillAuctionTicks(params?: {
+  trade_date?: string
+}): Promise<{
+  trade_date: string
+  stocks_processed: number
+  rows_saved: number
+  skipped?: boolean
+  reason?: string
+}> {
+  const { data } = await api.post('/auction-monitor/backfill-ticks', null, { params })
   return data
 }

@@ -401,6 +401,15 @@ class DataScheduler:
                 misfire_grace_time=120,
             )
         self.scheduler.add_job(
+            self._backfill_auction_ticks,
+            CronTrigger(day_of_week="mon-fri", hour=9, minute=26, second=30, timezone=CN_TZ),
+            id="auction_backfill_ticks",
+            name="集合竞价 09:15/09:20/09:25 三节点逐笔归档",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=600,
+        )
+        self.scheduler.add_job(
             self._archive_hithink_auction,
             CronTrigger(day_of_week="mon-fri", hour=9, minute=26, timezone=CN_TZ),
             id="hithink_archive_auction",
@@ -2368,6 +2377,16 @@ class DataScheduler:
             logger.info("Auction checkpoint {} captured: {}", checkpoint, res)
         except Exception as e:
             logger.warning(f"Auction checkpoint {checkpoint} capture error: {e}")
+
+    async def _backfill_auction_ticks(self):
+        """09:26:30 回填当日 09:15/09:20/09:25 三节点真实竞价逐笔并持久化至 SQLite"""
+        try:
+            from app.services.auction_monitor_service import auction_monitor_service
+
+            res = await auction_monitor_service.backfill_ticks_to_checkpoints()
+            logger.info("Auction 3-node tick backfill finished: {}", res)
+        except Exception as e:
+            logger.warning(f"Auction 3-node tick backfill error: {e}")
 
     async def _archive_hithink_auction(self):
         """09:26 归档同花顺官方集合竞价机会快照"""
