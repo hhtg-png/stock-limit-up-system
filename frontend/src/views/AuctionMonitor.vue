@@ -4,7 +4,6 @@
     <div class="top-bar">
       <div class="top-left">
         <h3>集合竞价异动</h3>
-        <el-tag size="small" type="primary" effect="plain">同花顺官方 + 本地三节点演进</el-tag>
         <div class="date-nav">
           <el-button size="small" :disabled="!prevAvailableDate" @click="stepDate(1)">前一日</el-button>
           <el-select
@@ -14,35 +13,37 @@
             placeholder="最新交易日"
             @change="handleDateChange"
           >
-            <el-option
-              v-for="d in availableDates"
-              :key="d"
-              :label="d"
-              :value="d"
-            />
+            <el-option v-for="d in availableDates" :key="d" :label="d" :value="d" />
           </el-select>
           <el-button size="small" :disabled="!nextAvailableDate" @click="stepDate(-1)">后一日</el-button>
         </div>
+
+        <el-radio-group v-model="zoneLayoutMode" size="small" class="layout-switch">
+          <el-radio-button value="compact">今日红绿</el-radio-button>
+          <el-radio-button value="three_day">3日对比</el-radio-button>
+        </el-radio-group>
       </div>
 
       <div class="top-right">
         <el-switch
           v-model="darkMode"
           size="small"
-          active-text="深蓝模式"
+          active-text="深蓝"
           inactive-text="亮色"
           @change="persistTheme"
         />
-        <el-button size="small" :loading="capturing" @click="handleManualCapture">
-          采样落库
-        </el-button>
+        <el-tooltip content="立即采样当前竞价节点至本地数据库（工作日 09:15/09:20/09:25 自动执行）" placement="bottom">
+          <el-button size="small" :loading="capturing" @click="handleManualCapture">
+            采样落库
+          </el-button>
+        </el-tooltip>
         <el-button size="small" type="primary" :icon="Refresh" :loading="overviewLoading || rankingLoading" @click="refreshAll(true)">
           刷新
         </el-button>
       </div>
     </div>
 
-    <!-- 短线风向标竞价基准条 -->
+    <!-- 短线风向标竞价基准条（自动换行不截断） -->
     <div v-if="benchmark.length > 0" class="benchmark-strip">
       <span class="bench-title">短线风向标</span>
       <div class="bench-items">
@@ -62,31 +63,35 @@
       </div>
     </div>
 
-    <!-- 主工作区：左中红绿四列 + 右侧 10 维排行榜 -->
-    <div class="workbench">
-      <!-- 左侧四区：3列红区 + 1列绿区 -->
+    <!-- 主工作区：同屏左（红绿主战区）+ 右（10维排行榜） -->
+    <div class="workbench" :class="{ 'mode-three-day': zoneLayoutMode === 'three_day' }">
+      <!-- 左侧：红绿竞价战区 -->
       <div class="zones-panel" v-loading="overviewLoading">
-        <div class="zones-grid">
-          <!-- 红区（近 3 交易日多头竞价） -->
+        <div class="zones-grid" :class="zoneLayoutMode === 'compact' ? 'grid-2' : 'grid-4'">
+          <!-- 红区列（紧凑模式显示今日，3日模式显示近3日） -->
           <div
-            v-for="zone in redZones"
+            v-for="zone in displayedRedZones"
             :key="`red-${zone.trade_date}`"
             class="day-column is-red"
-            :class="{ 'is-live': zone.is_active }"
           >
             <div class="day-head head-red">
               <div class="day-head-date">
                 <span>{{ zone.trade_date }}</span>
-                <span v-if="zone.is_active" class="live-pill">当日</span>
+                <span class="live-pill">{{ zone.is_active ? '多头竞价' : '历史对照' }}</span>
               </div>
               <div class="day-head-kpi">
-                一字: <strong>{{ zone.one_word_count }}</strong>个 | 封单: <strong>{{ formatYuan(zone.total_seal_yuan) }}</strong>
+                一字: <strong>{{ zone.one_word_count }}</strong>家 · 封单: <strong>{{ formatYuan(zone.total_seal_yuan) }}</strong>
               </div>
-              <div class="day-head-cols" :class="{ 'cols-4': zone.is_active, 'cols-3': !zone.is_active }">
+              <div v-if="zone.has_checkpoints" class="day-head-cols cols-4">
                 <span>9:15</span>
                 <span>9:20</span>
                 <span>9:25</span>
-                <span v-if="zone.is_active">当前涨幅</span>
+                <span class="align-r">{{ zone.is_active ? '现涨' : '收盘' }}</span>
+              </div>
+              <div v-else class="day-head-cols cols-3">
+                <span>9:25封单</span>
+                <span class="align-r">竞价</span>
+                <span class="align-r">{{ zone.is_active ? '现涨' : '收盘' }}</span>
               </div>
             </div>
 
@@ -99,56 +104,69 @@
                 @click="goStock(item.stock_code)"
               >
                 <div class="zone-row-top">
-                  <div class="zone-name-wrap">
-                    <el-icon
-                      class="star-btn"
-                      :class="{ starred: watchlistStore.has(item.stock_code) }"
-                      @click.stop="toggleStar(item.stock_code, item.stock_name)"
-                    >
-                      <StarFilled v-if="watchlistStore.has(item.stock_code)" />
-                      <Star v-else />
-                    </el-icon>
-                    <span class="st-name">{{ item.stock_name }}</span>
-                    <span
-                      v-for="c in (item.concepts || []).slice(0, 1)"
-                      :key="c"
-                      class="mini-gn"
-                    >
-                      {{ c }}
-                    </span>
-                    <span v-if="item.board_label" class="mini-board is-red-tag">{{ item.board_label }}</span>
-                    <span v-if="item.withdraw_warning" class="mini-warn">9:20撤单</span>
-                  </div>
+                  <el-icon
+                    class="star-btn"
+                    :class="{ starred: watchlistStore.has(item.stock_code) }"
+                    @click.stop="toggleStar(item.stock_code, item.stock_name)"
+                  >
+                    <StarFilled v-if="watchlistStore.has(item.stock_code)" />
+                    <Star v-else />
+                  </el-icon>
+                  <span class="st-name">{{ item.stock_name }}</span>
+                  <span v-if="item.board_label" class="mini-board is-red-tag">{{ item.board_label }}</span>
+                  <span
+                    v-for="c in (item.concepts || []).slice(0, 1)"
+                    :key="c"
+                    class="mini-gn"
+                  >
+                    {{ c }}
+                  </span>
+                  <span v-if="item.withdraw_warning" class="mini-warn">9:20撤单</span>
                 </div>
-                <div class="zone-row-metrics" :class="{ 'cols-4': zone.is_active, 'cols-3': !zone.is_active }">
+
+                <div v-if="zone.has_checkpoints" class="zone-row-metrics cols-4">
                   <span class="m-seal">{{ formatYuanShort(item.seal_0915) }}</span>
                   <span class="m-seal" :class="{ 'is-withdraw': item.withdraw_warning }">
                     {{ formatYuanShort(item.seal_0920) }}
                   </span>
                   <span class="m-seal m-strong">{{ formatYuanShort(item.seal_0925) }}</span>
-                  <span v-if="zone.is_active" class="m-pct" :class="numClass(item.current_change_pct ?? item.auction_pct)">
+                  <span class="m-pct" :class="numClass(item.current_change_pct ?? item.auction_pct)">
                     {{ formatSignedPct(item.current_change_pct ?? item.auction_pct) }}
+                  </span>
+                </div>
+                <div v-else class="zone-row-metrics cols-3">
+                  <span class="m-seal m-strong">{{ formatYuanShort(item.seal_0925 ?? item.auction_amount) }}</span>
+                  <span class="m-pct" :class="numClass(item.auction_pct)">
+                    {{ formatSignedPct(item.auction_pct) }}
+                  </span>
+                  <span class="m-pct" :class="numClass(item.current_change_pct)">
+                    {{ formatSignedPct(item.current_change_pct) }}
                   </span>
                 </div>
               </div>
             </div>
           </div>
 
-          <!-- 绿区（当日空头/跌停核按钮） -->
-          <div v-if="greenZone" class="day-column is-green is-live">
+          <!-- 绿区列（当日空头/跌停核按钮） -->
+          <div v-if="greenZone" class="day-column is-green">
             <div class="day-head head-green">
               <div class="day-head-date">
                 <span>{{ greenZone.trade_date }}</span>
-                <span class="live-pill green-pill">空头/核按钮</span>
+                <span class="live-pill">空头/核按钮</span>
               </div>
               <div class="day-head-kpi">
-                一字跌: <strong>{{ greenZone.one_word_count }}</strong>个 | 抛压: <strong>{{ formatYuan(greenZone.total_seal_yuan) }}</strong>
+                一字跌: <strong>{{ greenZone.one_word_count }}</strong>家 · 抛压: <strong>{{ formatYuan(greenZone.total_seal_yuan) }}</strong>
               </div>
-              <div class="day-head-cols cols-4">
+              <div v-if="greenZone.has_checkpoints" class="day-head-cols cols-4">
                 <span>9:15</span>
                 <span>9:20</span>
                 <span>9:25</span>
-                <span>当前涨幅</span>
+                <span class="align-r">现涨</span>
+              </div>
+              <div v-else class="day-head-cols cols-3">
+                <span>9:25抛压</span>
+                <span class="align-r">竞价</span>
+                <span class="align-r">现涨</span>
               </div>
             </div>
 
@@ -161,32 +179,40 @@
                 @click="goStock(item.stock_code)"
               >
                 <div class="zone-row-top">
-                  <div class="zone-name-wrap">
-                    <el-icon
-                      class="star-btn"
-                      :class="{ starred: watchlistStore.has(item.stock_code) }"
-                      @click.stop="toggleStar(item.stock_code, item.stock_name)"
-                    >
-                      <StarFilled v-if="watchlistStore.has(item.stock_code)" />
-                      <Star v-else />
-                    </el-icon>
-                    <span class="st-name">{{ item.stock_name }}</span>
-                    <span
-                      v-for="c in (item.concepts || []).slice(0, 1)"
-                      :key="c"
-                      class="mini-gn"
-                    >
-                      {{ c }}
-                    </span>
-                    <span v-if="item.board_label" class="mini-board is-green-tag">{{ item.board_label }}</span>
-                  </div>
+                  <el-icon
+                    class="star-btn"
+                    :class="{ starred: watchlistStore.has(item.stock_code) }"
+                    @click.stop="toggleStar(item.stock_code, item.stock_name)"
+                  >
+                    <StarFilled v-if="watchlistStore.has(item.stock_code)" />
+                    <Star v-else />
+                  </el-icon>
+                  <span class="st-name">{{ item.stock_name }}</span>
+                  <span v-if="item.board_label" class="mini-board is-green-tag">{{ item.board_label }}</span>
+                  <span
+                    v-for="c in (item.concepts || []).slice(0, 1)"
+                    :key="c"
+                    class="mini-gn"
+                  >
+                    {{ c }}
+                  </span>
                 </div>
-                <div class="zone-row-metrics cols-4">
+
+                <div v-if="greenZone.has_checkpoints" class="zone-row-metrics cols-4">
                   <span class="m-seal-green">{{ formatYuanShort(item.seal_0915) }}</span>
                   <span class="m-seal-green">{{ formatYuanShort(item.seal_0920) }}</span>
                   <span class="m-seal-green m-strong">{{ formatYuanShort(item.seal_0925) }}</span>
                   <span class="m-pct" :class="numClass(item.current_change_pct ?? item.auction_pct)">
                     {{ formatSignedPct(item.current_change_pct ?? item.auction_pct) }}
+                  </span>
+                </div>
+                <div v-else class="zone-row-metrics cols-3">
+                  <span class="m-seal-green m-strong">{{ formatYuanShort(item.seal_0925 ?? item.auction_amount) }}</span>
+                  <span class="m-pct" :class="numClass(item.auction_pct)">
+                    {{ formatSignedPct(item.auction_pct) }}
+                  </span>
+                  <span class="m-pct" :class="numClass(item.current_change_pct)">
+                    {{ formatSignedPct(item.current_change_pct) }}
                   </span>
                 </div>
               </div>
@@ -197,7 +223,6 @@
 
       <!-- 右侧：10 宫格竞价排行榜 -->
       <div class="ranking-panel">
-        <!-- 2 行 × 5 宫格 Tab -->
         <div class="tab-grid">
           <button
             v-for="t in rankingTabs"
@@ -211,11 +236,10 @@
           </button>
         </div>
 
-        <!-- 榜单工具条 -->
         <div class="rank-toolbar">
           <div class="rank-toolbar-left">
             <strong class="active-tab-name">{{ activeTabLabel }}</strong>
-            <span class="rank-count">({{ filteredRankingRows.length }})</span>
+            <span class="rank-count">({{ rankingLoading ? '...' : filteredRankingRows.length }})</span>
             <el-input
               v-model="searchKw"
               size="small"
@@ -226,7 +250,7 @@
             />
           </div>
           <div class="rank-toolbar-right">
-            <el-select v-model="marketFilter" size="small" style="width: 96px" @change="loadRanking(false)">
+            <el-select v-model="marketFilter" size="small" style="width: 92px" @change="loadRanking(false)">
               <el-option value="a_share" label="全市场" />
               <el-option value="sh_sz_main" label="沪深主板" />
               <el-option value="gem" label="创业板" />
@@ -239,35 +263,33 @@
               plain
               @click="toggleBatchMode"
             >
-              {{ batchMode ? '退出批量' : '批量操作' }}
+              {{ batchMode ? '退出批量' : '批量' }}
             </el-button>
           </div>
         </div>
 
-        <!-- 批量操作栏 -->
         <div v-if="batchMode" class="batch-bar">
           <span>已选 <strong>{{ selectedCodes.length }}</strong> 只</span>
           <el-button size="small" :disabled="selectedCodes.length === 0" @click="copySelectedCodes">
-            复制 6 位代码
+            复制代码
           </el-button>
           <el-button size="small" type="primary" :disabled="selectedCodes.length === 0" @click="batchAddWatchlist">
-            一键加入自选池
+            加入自选
           </el-button>
         </div>
 
-        <!-- 榜单数据表格 -->
         <el-table
           :data="filteredRankingRows"
           v-loading="rankingLoading"
           size="small"
           class="rank-table"
-          height="calc(100vh - 295px)"
+          height="calc(100vh - 285px)"
           @selection-change="handleSelectionChange"
           @row-click="handleRankRowClick"
         >
-          <el-table-column v-if="batchMode" type="selection" width="38" />
+          <el-table-column v-if="batchMode" type="selection" width="36" />
 
-          <el-table-column label="名称 / 代码" min-width="148" fixed>
+          <el-table-column label="标的" min-width="142" fixed>
             <template #default="{ row }">
               <div class="rank-stock-cell">
                 <el-icon
@@ -285,7 +307,7 @@
                   </div>
                   <div class="rank-code-line">
                     <span class="code-mono">{{ row.stock_code }}</span>
-                    <span v-if="row.warn_name" class="warn-mini">{{ row.warn_name }}</span>
+                    <span v-if="row.warn_name && !row.board_label" class="warn-mini">{{ row.warn_name }}</span>
                   </div>
                 </div>
               </div>
@@ -298,17 +320,21 @@
             </template>
           </el-table-column>
 
-          <el-table-column prop="current_change_pct" label="涨幅" width="76" align="right" sortable>
+          <el-table-column prop="current_change_pct" label="现涨" width="76" align="right" sortable>
             <template #default="{ row }">
               <span :class="numClass(row.current_change_pct)">{{ formatSignedPct(row.current_change_pct) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column prop="seal_amount_yuan" label="封单/撮合" width="90" align="right" sortable>
+          <el-table-column prop="seal_amount_yuan" label="封单 / 撮合" width="108" align="right" sortable>
             <template #default="{ row }">
               <div class="two-line-num">
-                <strong class="is-up">{{ formatYuan(row.seal_amount_yuan) }}</strong>
-                <small class="muted">{{ formatYuan(row.auction_amount) }}</small>
+                <span :class="sealColorClass(row)">
+                  <em class="num-prefix">{{ sealPrefix(row) }}</em>{{ formatYuan(row.seal_amount_yuan) }}
+                </span>
+                <small class="muted">
+                  <em class="num-prefix">撮</em>{{ formatYuan(row.auction_amount) }}
+                </small>
               </div>
             </template>
           </el-table-column>
@@ -327,29 +353,24 @@
             </template>
           </el-table-column>
 
-          <el-table-column prop="float_market_cap" label="实际流通" width="84" align="right" sortable>
+          <el-table-column prop="float_market_cap" label="流通值" width="84" align="right" sortable>
             <template #default="{ row }">
               {{ formatYuan(row.float_market_cap) }}
             </template>
           </el-table-column>
 
-          <el-table-column v-if="activeTab === 'yesterday_lhb'" label="龙虎榜" width="118" align="right">
+          <el-table-column v-if="activeTab === 'yesterday_lhb'" label="龙虎榜" width="112" align="right">
             <template #default="{ row }">
               <div class="lhb-cell">
                 <span :class="numClass(row.lhb_net_value)">{{ formatYuan(row.lhb_net_value) }}</span>
-                <el-button
-                  size="small"
-                  type="primary"
-                  link
-                  @click.stop="openLhbDrawer(row)"
-                >
+                <el-button size="small" type="primary" link @click.stop="openLhbDrawer(row)">
                   席位
                 </el-button>
               </div>
             </template>
           </el-table-column>
 
-          <el-table-column label="概念" min-width="115" show-overflow-tooltip>
+          <el-table-column label="概念 / 行业" min-width="112" show-overflow-tooltip>
             <template #default="{ row }">
               <span class="concept-str">{{ (row.concepts || []).join(' / ') || '—' }}</span>
             </template>
@@ -387,8 +408,10 @@ import { useWatchlistStore } from '@/stores/watchlist'
 const router = useRouter()
 const watchlistStore = useWatchlistStore()
 
-const THEME_KEY = 'auction-monitor-dark-v1'
-const darkMode = ref(localStorage.getItem(THEME_KEY) !== 'light')
+const THEME_KEY = 'auction-monitor-theme-v2'
+// Default to light theme so it blends cleanly with the site header; dark mode is 1-click and fully themed
+const darkMode = ref(localStorage.getItem(THEME_KEY) === 'dark')
+const zoneLayoutMode = ref<'compact' | 'three_day'>(window.innerWidth >= 1660 ? 'three_day' : 'compact')
 
 const overviewLoading = ref(false)
 const rankingLoading = ref(false)
@@ -399,6 +422,10 @@ const availableDates = ref<string[]>([])
 const benchmark = ref<AuctionBenchmarkItem[]>([])
 const redZones = ref<AuctionDayZone[]>([])
 const greenZone = ref<AuctionDayZone | null>(null)
+
+const displayedRedZones = computed(() =>
+  zoneLayoutMode.value === 'compact' ? redZones.value.slice(0, 1) : redZones.value
+)
 
 const rankingTabs: { key: AuctionRankingTab; label: string }[] = [
   { key: 'limit_up_bid', label: '涨停委买' },
@@ -418,6 +445,7 @@ const marketFilter = ref('a_share')
 const excludeSt = ref(true)
 const searchKw = ref('')
 const rankingRows = ref<AuctionRankingRow[]>([])
+let rankingSeq = 0
 
 const batchMode = ref(false)
 const selectedRows = ref<AuctionRankingRow[]>([])
@@ -463,6 +491,17 @@ function numClass(val?: number | null): string {
   return val > 0 ? 'is-up' : 'is-down'
 }
 
+function sealPrefix(row: AuctionRankingRow): string {
+  if (row.is_auction_limit_up || row.is_auction_limit_down) return '封'
+  return '委'
+}
+
+function sealColorClass(row: AuctionRankingRow): string {
+  if (row.is_auction_limit_up) return 'is-up'
+  if (row.is_auction_limit_down) return 'is-down'
+  return 'is-amber'
+}
+
 function formatSignedPct(val?: number | null): string {
   if (val == null || Number.isNaN(val)) return '—'
   return `${val > 0 ? '+' : ''}${val.toFixed(2)}%`
@@ -474,15 +513,15 @@ function formatYuan(val?: number | null): string {
   const sign = val < 0 ? '-' : ''
   if (abs >= 1e8) return `${sign}${(abs / 1e8).toFixed(2)}亿`
   if (abs >= 1e4) return `${sign}${(abs / 1e4).toFixed(0)}万`
-  return `${sign}${abs.toFixed(0)}`
+  return `${sign}${abs.toFixed(0)}元`
 }
 
 function formatYuanShort(val?: number | null): string {
   if (val == null || Number.isNaN(val) || val === 0) return '—'
   const abs = Math.abs(val)
-  if (abs >= 1e8) return `${(abs / 1e8).toFixed(1)}亿`
+  if (abs >= 1e8) return `${(abs / 1e8).toFixed(2)}亿`
   if (abs >= 1e4) return `${(abs / 1e4).toFixed(0)}万`
-  return `${abs.toFixed(0)}`
+  return `${abs.toFixed(0)}元`
 }
 
 function goStock(code: string) {
@@ -572,6 +611,7 @@ async function loadOverview(force = false) {
 }
 
 async function loadRanking(force = false) {
+  const seq = ++rankingSeq
   rankingLoading.value = true
   try {
     const res = await getAuctionRanking({
@@ -581,11 +621,13 @@ async function loadRanking(force = false) {
       exclude_st: excludeSt.value,
       force
     })
+    if (seq !== rankingSeq) return
     rankingRows.value = res.items || []
   } catch (err: any) {
+    if (seq !== rankingSeq) return
     ElMessage.error(err?.response?.data?.detail || '加载竞价榜单失败')
   } finally {
-    rankingLoading.value = false
+    if (seq === rankingSeq) rankingLoading.value = false
   }
 }
 
@@ -615,7 +657,7 @@ async function handleManualCapture() {
       trade_date: selectedDate.value || undefined
     })
     ElMessage.success(`已完成 09:25 节点采样落库（${res.captured} 只标的）`)
-    await loadOverview(true)
+    await refreshAll(true)
   } catch (err: any) {
     ElMessage.error(err?.response?.data?.detail || '采样落库失败')
   } finally {
@@ -642,10 +684,14 @@ onMounted(() => {
   --text-main: #111827;
   --text-muted: #64748b;
   --row-hover: #f1f5f9;
+  --badge-red-bg: #fef2f2;
+  --badge-red-fg: #dc2626;
+  --badge-green-bg: #ecfdf5;
+  --badge-green-fg: #059669;
 
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   color: var(--text-main);
 
   &.theme-dark {
@@ -656,10 +702,65 @@ onMounted(() => {
     --text-main: #e2e8f0;
     --text-muted: #94a3b8;
     --row-hover: #1c2c47;
+    --badge-red-bg: rgba(239, 68, 68, 0.18);
+    --badge-red-fg: #fca5a5;
+    --badge-green-bg: rgba(16, 185, 129, 0.18);
+    --badge-green-fg: #6ee7b7;
 
     background: var(--bg-page);
     padding: 10px;
     border-radius: 10px;
+
+    /* Complete dark harmonization for ALL Element Plus controls */
+    :deep(.el-button--default) {
+      background: #18253d;
+      border-color: #2c3e5e;
+      color: #e2e8f0;
+
+      &:hover:not(.is-disabled) {
+        background: #223456;
+        border-color: #3b82f6;
+        color: #fff;
+      }
+
+      &.is-disabled {
+        background: #111a2b;
+        border-color: #1e2d47;
+        color: #475569;
+      }
+    }
+
+    :deep(.el-radio-button__inner) {
+      background: #18253d;
+      border-color: #2c3e5e;
+      color: #cbd5e1;
+    }
+
+    :deep(.el-radio-button__original-radio:checked + .el-radio-button__inner) {
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #fff;
+    }
+
+    :deep(.el-input__wrapper),
+    :deep(.el-select__wrapper) {
+      background-color: #18253d !important;
+      box-shadow: 0 0 0 1px #2c3e5e inset !important;
+      color: #e2e8f0;
+    }
+
+    :deep(.el-input__inner),
+    :deep(.el-select__selected-item) {
+      color: #e2e8f0 !important;
+    }
+
+    :deep(.el-switch__label) {
+      color: #cbd5e1;
+
+      &.is-active {
+        color: #60a5fa;
+      }
+    }
 
     :deep(.el-table) {
       --el-table-bg-color: #121c2e;
@@ -670,6 +771,10 @@ onMounted(() => {
       --el-table-text-color: #e2e8f0;
       --el-table-header-text-color: #cbd5e1;
     }
+
+    :deep(.el-loading-mask) {
+      background-color: rgba(11, 18, 32, 0.72);
+    }
   }
 }
 
@@ -678,8 +783,8 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 14px;
+  gap: 8px;
+  padding: 8px 12px;
   background: var(--bg-card);
   border: 1px solid var(--border-color);
   border-radius: 8px;
@@ -694,7 +799,7 @@ onMounted(() => {
 
   h3 {
     margin: 0;
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 700;
   }
 
@@ -704,7 +809,7 @@ onMounted(() => {
     gap: 4px;
 
     .date-select {
-      width: 132px;
+      width: 124px;
     }
   }
 }
@@ -712,39 +817,37 @@ onMounted(() => {
 .benchmark-strip {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 14px;
+  gap: 8px;
+  padding: 6px 12px;
   background: var(--bg-card);
   border: 1px solid var(--border-color);
   border-radius: 8px;
-  overflow-x: auto;
 
   .bench-title {
     flex-shrink: 0;
     font-size: 12px;
     font-weight: 700;
-    color: #f59e0b;
+    color: #d97706;
   }
 
   .bench-items {
     display: flex;
     align-items: center;
-    gap: 8px;
-    flex-wrap: nowrap;
+    gap: 6px;
+    flex-wrap: wrap;
   }
 
   .bench-chip {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border-radius: 6px;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 5px;
     border: 1px solid var(--border-color);
     background: var(--bg-subtle);
     color: var(--text-main);
     font-size: 12px;
     cursor: pointer;
-    white-space: nowrap;
 
     &:hover {
       border-color: #3b82f6;
@@ -761,11 +864,16 @@ onMounted(() => {
   }
 }
 
+/* True side-by-side cockpit on desktop >= 1024px */
 .workbench {
   display: grid;
-  grid-template-columns: minmax(0, 1.38fr) minmax(420px, 1fr);
-  gap: 10px;
+  grid-template-columns: minmax(390px, 0.94fr) minmax(540px, 1.38fr);
+  gap: 8px;
   align-items: start;
+
+  &.mode-three-day {
+    grid-template-columns: minmax(620px, 1.25fr) minmax(460px, 1fr);
+  }
 }
 
 .zones-panel {
@@ -774,8 +882,15 @@ onMounted(() => {
 
 .zones-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 6px;
+
+  &.grid-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  &.grid-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .day-column {
@@ -785,27 +900,27 @@ onMounted(() => {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 200px);
-  min-height: 540px;
+  height: calc(100vh - 196px);
+  min-height: 500px;
 }
 
 .day-head {
-  padding: 8px 10px 6px;
+  padding: 7px 9px 6px;
   color: #fff;
 
   &.head-red {
-    background: linear-gradient(135deg, #c53030 0%, #9b2c2c 100%);
+    background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
   }
 
   &.head-green {
-    background: linear-gradient(135deg, #0f766e 0%, #065f46 100%);
+    background: linear-gradient(135deg, #0d9488 0%, #047857 100%);
   }
 
   .day-head-date {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 700;
   }
 
@@ -817,25 +932,29 @@ onMounted(() => {
   }
 
   .day-head-kpi {
-    margin-top: 3px;
+    margin-top: 2px;
     font-size: 11.5px;
-    opacity: 0.94;
+    opacity: 0.95;
   }
 
   .day-head-cols {
-    margin-top: 6px;
+    margin-top: 5px;
     padding-top: 4px;
-    border-top: 1px solid rgba(255, 255, 255, 0.2);
+    border-top: 1px solid rgba(255, 255, 255, 0.22);
     display: grid;
     font-size: 11px;
-    opacity: 0.85;
+    opacity: 0.88;
 
     &.cols-4 {
       grid-template-columns: repeat(4, minmax(0, 1fr));
     }
 
     &.cols-3 {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: 1.15fr 0.9fr 0.95fr;
+    }
+
+    .align-r {
+      text-align: right;
     }
   }
 }
@@ -843,7 +962,7 @@ onMounted(() => {
 .zone-list {
   flex: 1;
   overflow-y: auto;
-  padding: 4px 6px;
+  padding: 3px 6px;
 }
 
 .zone-empty {
@@ -854,7 +973,7 @@ onMounted(() => {
 }
 
 .zone-row {
-  padding: 7px 6px;
+  padding: 6px 5px;
   border-bottom: 1px dashed var(--border-color);
   cursor: pointer;
   border-radius: 4px;
@@ -868,19 +987,19 @@ onMounted(() => {
   }
 
   .zone-row-top {
-    margin-bottom: 4px;
-  }
-
-  .zone-name-wrap {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 4px;
+    margin-bottom: 3px;
+    min-width: 0;
+    overflow: hidden;
   }
 
   .st-name {
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 700;
+    flex-shrink: 0;
   }
 
   .mini-gn {
@@ -890,22 +1009,26 @@ onMounted(() => {
     background: var(--bg-subtle);
     color: var(--text-muted);
     border: 1px solid var(--border-color);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .mini-board {
-    font-size: 10.5px;
+    font-size: 10px;
     padding: 0 4px;
     border-radius: 3px;
     font-weight: 600;
+    flex-shrink: 0;
 
     &.is-red-tag {
-      background: rgba(239, 68, 68, 0.16);
-      color: #f87171;
+      background: var(--badge-red-bg);
+      color: var(--badge-red-fg);
     }
 
     &.is-green-tag {
-      background: rgba(16, 185, 129, 0.16);
-      color: #34d399;
+      background: var(--badge-green-bg);
+      color: var(--badge-green-fg);
     }
   }
 
@@ -914,8 +1037,9 @@ onMounted(() => {
     padding: 0 4px;
     border-radius: 3px;
     background: rgba(245, 158, 11, 0.22);
-    color: #f59e0b;
+    color: #d97706;
     font-weight: 600;
+    flex-shrink: 0;
   }
 
   .zone-row-metrics {
@@ -928,15 +1052,15 @@ onMounted(() => {
     }
 
     &.cols-3 {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: 1.15fr 0.9fr 0.95fr;
     }
 
     .m-seal {
-      color: #f59e0b;
+      color: #d97706;
 
       &.m-strong {
         font-weight: 700;
-        color: #ef4444;
+        color: #dc2626;
       }
 
       &.is-withdraw {
@@ -946,7 +1070,7 @@ onMounted(() => {
     }
 
     .m-seal-green {
-      color: #34d399;
+      color: #059669;
 
       &.m-strong {
         font-weight: 700;
@@ -964,7 +1088,7 @@ onMounted(() => {
   background: var(--bg-card);
   border: 1px solid var(--border-color);
   border-radius: 8px;
-  padding: 10px;
+  padding: 8px 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -974,21 +1098,21 @@ onMounted(() => {
 .tab-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 6px;
+  gap: 5px;
 
   .tab-pill {
     border: 1px solid var(--border-color);
     background: var(--bg-subtle);
     color: var(--text-main);
-    border-radius: 6px;
-    padding: 6px 4px;
+    border-radius: 5px;
+    padding: 5px 4px;
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: all 0.14s ease;
 
     &:hover {
-      border-color: #ef4444;
+      border-color: #dc2626;
     }
 
     &.active {
@@ -1004,7 +1128,7 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 
   .rank-toolbar-left,
   .rank-toolbar-right {
@@ -1015,7 +1139,7 @@ onMounted(() => {
   }
 
   .active-tab-name {
-    font-size: 13.5px;
+    font-size: 13px;
   }
 
   .rank-count {
@@ -1024,7 +1148,7 @@ onMounted(() => {
   }
 
   .rank-search {
-    width: 150px;
+    width: 140px;
   }
 }
 
@@ -1032,15 +1156,19 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 10px;
+  padding: 5px 10px;
   border-radius: 6px;
   background: rgba(245, 158, 11, 0.14);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .rank-table {
   width: 100%;
   cursor: pointer;
+
+  :deep(.cell) {
+    white-space: nowrap;
+  }
 }
 
 .rank-stock-cell {
@@ -1051,7 +1179,7 @@ onMounted(() => {
   .rank-stock-text {
     display: flex;
     flex-direction: column;
-    line-height: 1.3;
+    line-height: 1.25;
   }
 
   .rank-name-line {
@@ -1077,7 +1205,7 @@ onMounted(() => {
     }
 
     .warn-mini {
-      color: #f59e0b;
+      color: #d97706;
     }
   }
 }
@@ -1086,6 +1214,14 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   line-height: 1.25;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  .num-prefix {
+    font-style: normal;
+    font-size: 10px;
+    margin-right: 3px;
+    opacity: 0.72;
+  }
 }
 
 .lhb-cell {
@@ -1101,7 +1237,7 @@ onMounted(() => {
 
 .star-btn {
   font-size: 13px;
-  color: #64748b;
+  color: #94a3b8;
   cursor: pointer;
   flex-shrink: 0;
 
@@ -1112,12 +1248,17 @@ onMounted(() => {
 }
 
 .is-up {
-  color: #ef4444;
+  color: #dc2626;
   font-weight: 600;
 }
 
 .is-down {
-  color: #10b981;
+  color: #059669;
+  font-weight: 600;
+}
+
+.is-amber {
+  color: #d97706;
   font-weight: 600;
 }
 
@@ -1125,20 +1266,22 @@ onMounted(() => {
   color: var(--text-muted);
 }
 
-@media (max-width: 1440px) {
-  .workbench {
+@media (max-width: 1180px) {
+  .workbench,
+  .workbench.mode-three-day {
     grid-template-columns: 1fr;
   }
 
   .day-column {
-    height: 460px;
-    min-height: 420px;
+    height: 430px;
+    min-height: 380px;
   }
 }
 
-@media (max-width: 900px) {
-  .zones-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+@media (max-width: 820px) {
+  .zones-grid.grid-4,
+  .zones-grid.grid-2 {
+    grid-template-columns: 1fr;
   }
 
   .tab-grid {

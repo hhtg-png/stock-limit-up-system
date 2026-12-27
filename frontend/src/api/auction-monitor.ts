@@ -47,6 +47,7 @@ export interface AuctionDayZone {
   trade_date: string
   direction: 'up' | 'down'
   is_active: boolean
+  has_checkpoints?: boolean
   one_word_count: number
   total_seal_yuan: number
   items: AuctionZoneRow[]
@@ -86,6 +87,8 @@ export interface AuctionRankingRow {
   lhb_hot_money_net_value?: number | null
   lhb_trade_date?: string | null
   has_lhb?: boolean
+  is_auction_limit_up?: boolean
+  is_auction_limit_down?: boolean
 }
 
 export interface AuctionRankingResponse {

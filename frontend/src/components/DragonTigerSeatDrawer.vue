@@ -86,7 +86,7 @@
                   >
                     {{ row.name }}
                   </button>
-                  <span v-else>{{ row.name }}</span>
+                  <span v-else-if="row.seat_tag !== row.name">{{ row.name }}</span>
                 </div>
               </template>
             </el-table-column>
@@ -138,7 +138,7 @@
                   >
                     {{ row.name }}
                   </button>
-                  <span v-else>{{ row.name }}</span>
+                  <span v-else-if="row.seat_tag !== row.name">{{ row.name }}</span>
                 </div>
               </template>
             </el-table-column>

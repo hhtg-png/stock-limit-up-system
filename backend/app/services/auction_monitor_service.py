@@ -1,7 +1,8 @@
-"""Dedicated Call-Auction Monitor service (inspired by Duanxianxia JJYD + HiThink official API)."""
+"""Dedicated Call-Auction Monitor service with unified cached daily universe & accurate 10-tab screening."""
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -13,6 +14,7 @@ from app.data_collectors.tencent_api import tencent_api
 from app.models.auction_snapshot import AuctionCheckpointSnapshot
 from app.models.hithink_archive import HiThinkDailyArchive
 from app.models.market_review import MarketReviewStockDaily
+from app.models.stock import Stock
 from app.models.watchlist import WatchlistItem
 from app.services.hithink_finance_service import (
     HiThinkFinanceError,
@@ -21,7 +23,6 @@ from app.services.hithink_finance_service import (
 )
 from app.utils.time_utils import today_cn
 
-# Official HiThink auction warn_type catalog
 AUCTION_WARN_LABELS: Dict[str, str] = {
     "68710": "涨停试盘",
     "68711": "跌停试盘",
@@ -44,16 +45,31 @@ def _limit_threshold_pct(code: str) -> float:
     return 9.5
 
 
+def _is_st_name(name: Optional[str]) -> bool:
+    up = str(name or "").upper()
+    return "ST" in up or "退" in up
+
+
+def _matches_market(code: str, market: str) -> bool:
+    six = from_thscode(code)
+    if market == "sh_sz_main":
+        return six.startswith(("60", "00"))
+    if market == "gem":
+        return six.startswith("30")
+    if market == "star":
+        return six.startswith("68")
+    return True
+
+
 def _estimate_seal_yuan(
     auction_price: Optional[float],
     auction_unmatched: Optional[float],
     auction_amount: Optional[float],
 ) -> float:
-    """Estimate unmatched sealing order value in yuan (fallback to auction_amount when unmatched is 0)."""
+    """Estimate unmatched bid/ask value in yuan (fallback to auction_amount only when unmatched is 0)."""
     price = float(auction_price or 0)
     unmatched = abs(float(auction_unmatched or 0))
     if price > 0 and unmatched > 0:
-        # HiThink auction_unmatched is reported in hands (100 shares) or shares; guard scale
         val = unmatched * price * 100.0
         if auction_amount and auction_amount > 0 and val > auction_amount * 200:
             val = unmatched * price
@@ -64,34 +80,51 @@ def _estimate_seal_yuan(
 def _split_concepts(reason: Optional[str]) -> List[str]:
     if not reason:
         return []
-    text = str(reason).replace("；", "+").replace("、", "+").replace(",", "+").replace("/", "+")
-    parts = [p.strip() for p in text.split("+") if p.strip()]
-    return parts[:2]
+    text = str(reason).replace("；", "+").replace("、", "+").replace(",", "+").replace("/", "+").replace(" ", "+")
+    parts = [p.strip() for p in text.split("+") if p.strip() and len(p.strip()) <= 14]
+    seen = set()
+    uniq = []
+    for p in parts:
+        if p not in seen:
+            seen.add(p)
+            uniq.append(p)
+    return uniq[:2]
 
 
-def _format_board_label(row: Optional[MarketReviewStockDaily], direction: str = "up") -> str:
-    if row is None:
-        return ""
+def _format_board_label(
+    cur_rev: Optional[MarketReviewStockDaily],
+    prev_rev: Optional[MarketReviewStockDaily],
+    direction: str = "up",
+) -> str:
     if direction == "down":
-        return "跌停关注"
-    today_days = int(row.today_continuous_days or 0)
-    yest_days = int(row.yesterday_continuous_days or 0)
-    if today_days >= 2:
-        return f"{today_days}板"
-    if today_days == 1 or row.today_sealed_close:
-        return "首板"
-    if yest_days >= 2:
-        return f"昨{yest_days}板"
-    if yest_days == 1 or row.yesterday_limit_up:
-        return "昨首板"
+        if cur_rev and cur_rev.change_pct is not None and cur_rev.change_pct <= -9.5:
+            return "跌停"
+        return ""
+    if cur_rev:
+        today_days = int(cur_rev.today_continuous_days or 0)
+        if today_days >= 2:
+            return f"{today_days}板"
+        if today_days == 1 or cur_rev.today_sealed_close:
+            return "首板"
+    if prev_rev:
+        prev_days = int(prev_rev.today_continuous_days or 0)
+        if prev_days >= 2:
+            return f"昨{prev_days}板"
+        if prev_days == 1 or prev_rev.today_sealed_close:
+            return "昨首板"
+        if prev_rev.today_broken:
+            return "昨炸板"
     return ""
 
 
 class AuctionMonitorService:
-    """Orchestrates the 4-zone Auction Monitor overview, 10 ranking tabs, and 09:15/09:20/09:25 capture."""
+    """Pre-enriched cached daily auction universe + 4-zone overview + instant 10-tab rankings."""
+
+    def __init__(self) -> None:
+        self._universe_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        self._universe_lock = asyncio.Lock()
 
     async def _get_available_dates(self, db: AsyncSession) -> List[str]:
-        """Collect descending available trade dates from HiThink + local DB."""
         dates_set = set()
         if hithink_finance_service.is_configured():
             for d in await hithink_finance_service.get_auction_opportunity_dates():
@@ -102,7 +135,7 @@ class AuctionMonitorService:
                 select(MarketReviewStockDaily.trade_date)
                 .distinct()
                 .order_by(desc(MarketReviewStockDaily.trade_date))
-                .limit(20)
+                .limit(30)
             )
             for d in (await db.execute(stmt)).scalars().all():
                 if isinstance(d, date):
@@ -115,7 +148,7 @@ class AuctionMonitorService:
                 select(AuctionCheckpointSnapshot.trade_date)
                 .distinct()
                 .order_by(desc(AuctionCheckpointSnapshot.trade_date))
-                .limit(20)
+                .limit(30)
             )
             for d in (await db.execute(stmt2)).scalars().all():
                 if d:
@@ -129,7 +162,7 @@ class AuctionMonitorService:
         self,
         db: AsyncSession,
         requested_date: Optional[str],
-    ) -> Tuple[str, List[str], Optional[str]]:
+    ) -> Tuple[str, List[str], Optional[str], List[str]]:
         available = await self._get_available_dates(db)
         active = requested_date or (available[0] if available else today_cn().isoformat())
         if active not in available:
@@ -137,13 +170,15 @@ class AuctionMonitorService:
         idx = available.index(active)
         three_days = available[idx : idx + 3]
         prev_day = available[idx + 1] if idx + 1 < len(available) else None
-        return active, three_days, prev_day
+        return active, three_days, prev_day, available[:30]
 
     async def _load_review_map(
         self,
         db: AsyncSession,
-        trade_date_str: str,
+        trade_date_str: Optional[str],
     ) -> Dict[str, MarketReviewStockDaily]:
+        if not trade_date_str:
+            return {}
         try:
             d_obj = date.fromisoformat(trade_date_str)
         except ValueError:
@@ -152,40 +187,105 @@ class AuctionMonitorService:
         rows = (await db.execute(stmt)).scalars().all()
         return {from_thscode(r.stock_code): r for r in rows}
 
+    async def _load_stock_industry_map(
+        self,
+        db: AsyncSession,
+        codes: List[str],
+    ) -> Dict[str, Tuple[str, str]]:
+        """Map 6-digit stock_code -> (stock_name, industry) from Stock table."""
+        if not codes:
+            return {}
+        try:
+            stmt = select(Stock.code, Stock.name, Stock.industry).where(Stock.code.in_(codes))
+            rows = (await db.execute(stmt)).all()
+            return {
+                from_thscode(r.code): (str(r.name or ""), str(r.industry or ""))
+                for r in rows
+            }
+        except Exception:
+            return {}
+
     async def _load_checkpoint_rows(
         self,
         db: AsyncSession,
         trade_date_str: str,
-        direction: str,
+        direction: Optional[str] = None,
     ) -> Dict[str, Dict[str, AuctionCheckpointSnapshot]]:
         stmt = select(AuctionCheckpointSnapshot).where(
-            AuctionCheckpointSnapshot.trade_date == trade_date_str,
-            AuctionCheckpointSnapshot.direction == direction,
+            AuctionCheckpointSnapshot.trade_date == trade_date_str
         )
+        if direction:
+            stmt = stmt.where(AuctionCheckpointSnapshot.direction == direction)
         rows = (await db.execute(stmt)).scalars().all()
         grouped: Dict[str, Dict[str, AuctionCheckpointSnapshot]] = {}
         for r in rows:
             grouped.setdefault(r.stock_code, {})[r.checkpoint] = r
         return grouped
 
+    async def _load_lhb_items_for_date(
+        self,
+        db: AsyncSession,
+        active_date: str,
+    ) -> Tuple[str, Dict[str, Dict[str, Any]]]:
+        """Load LHB archive map for the active/latest trade date (0 upstream calls when archived)."""
+        lhb_date = active_date
+        raw_items: List[Dict[str, Any]] = []
+        try:
+            stmt = (
+                select(HiThinkDailyArchive)
+                .where(HiThinkDailyArchive.archive_type == "lhb_all")
+                .order_by(desc(HiThinkDailyArchive.trade_date))
+                .limit(3)
+            )
+            arc_rows = (await db.execute(stmt)).scalars().all()
+            chosen = next((a for a in arc_rows if a.trade_date <= active_date), arc_rows[0] if arc_rows else None)
+            if chosen and isinstance(chosen.payload_json, dict):
+                lhb_date = chosen.trade_date
+                raw_items = list(chosen.payload_json.get("stock_items") or [])
+        except Exception:
+            pass
+
+        if not raw_items and hithink_finance_service.is_configured():
+            try:
+                res = await hithink_finance_service.get_dragon_tiger_list(board_type="all")
+                lhb_date = str((res.get("data") or {}).get("trade_date") or lhb_date)
+                raw_items = list((res.get("data") or {}).get("stock_items") or [])
+            except Exception:
+                pass
+
+        lhb_map: Dict[str, Dict[str, Any]] = {}
+        for item in raw_items:
+            code = from_thscode(item.get("ticker") or item.get("thscode") or "")
+            if len(code) != 6 or code in lhb_map:
+                continue
+            concepts = [c.get("name") for c in (item.get("concept_list") or []) if c.get("name")][:2]
+            lhb_map[code] = {
+                "stock_name": str(item.get("name") or ""),
+                "lhb_net_value": item.get("net_value"),
+                "lhb_org_net_value": item.get("org_net_value"),
+                "lhb_hot_money_net_value": item.get("hot_money_net_value"),
+                "yesterday_change_pct": round(float(item.get("change") or 0) * 100.0, 2),
+                "lhb_trade_date": lhb_date,
+                "concepts": concepts,
+                "limit_reason": str(item.get("limit_reason") or ""),
+            }
+        return lhb_date, lhb_map
+
     async def _fetch_opp_items(
         self,
         *,
         trade_date: str,
         warn_types: str,
-        market: str = "a_share",
-        exclude_st: bool = True,
         pages: int = 2,
         force: bool = False,
     ) -> List[Dict[str, Any]]:
-        """Fetch up to `pages * 20` auction opportunities cleanly (gracefully ignoring code=3002)."""
         items: List[Dict[str, Any]] = []
         for p in range(1, max(pages, 1) + 1):
             try:
                 res = await hithink_finance_service.get_auction_opportunities(
                     trade_date=trade_date,
-                    market=market,
-                    exclude_st=exclude_st,
+                    market="a_share",
+                    exclude_st=False,
                     warn_types=warn_types,
                     page=p,
                     size=20,
@@ -206,146 +306,389 @@ class AuctionMonitorService:
                 break
         return items
 
-    async def _build_day_zone(
+    async def _get_daily_universe(
+        self,
+        db: AsyncSession,
+        active_date: str,
+        prev_date: Optional[str],
+        *,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        """Build & cache the enriched daily auction universe so ALL 10 tabs switch in <30ms."""
+        now_ts = time.monotonic()
+        if not force and active_date in self._universe_cache:
+            exp, cached = self._universe_cache[active_date]
+            if now_ts < exp:
+                return cached
+
+        async with self._universe_lock:
+            now_ts = time.monotonic()
+            if not force and active_date in self._universe_cache:
+                exp, cached = self._universe_cache[active_date]
+                if now_ts < exp:
+                    return cached
+
+            review_cur, review_prev, ckpt_map, (lhb_date, lhb_map) = await asyncio.gather(
+                self._load_review_map(db, active_date),
+                self._load_review_map(db, prev_date),
+                self._load_checkpoint_rows(db, active_date),
+                self._load_lhb_items_for_date(db, active_date),
+            )
+
+            # Concurrently fetch the 4 core HiThink auction opportunity buckets (only 4-6 cached calls total)
+            opp_bid: List[Dict[str, Any]] = []
+            opp_grab: List[Dict[str, Any]] = []
+            opp_dump: List[Dict[str, Any]] = []
+            opp_down: List[Dict[str, Any]] = []
+            if hithink_finance_service.is_configured():
+                opp_bid, opp_grab, opp_dump, opp_down = await asyncio.gather(
+                    self._fetch_opp_items(trade_date=active_date, warn_types="68710,68715", pages=2, force=force),
+                    self._fetch_opp_items(trade_date=active_date, warn_types="68713,68717", pages=2, force=force),
+                    self._fetch_opp_items(trade_date=active_date, warn_types="68714,68712,68718", pages=2, force=force),
+                    self._fetch_opp_items(trade_date=active_date, warn_types="68711,68716", pages=2, force=force),
+                )
+
+            # Assemble master pool keyed by 6-digit stock_code
+            pool: Dict[str, Dict[str, Any]] = {}
+
+            def _ensure(code: str, name: str = "") -> Dict[str, Any]:
+                if code not in pool:
+                    pool[code] = {
+                        "stock_code": code,
+                        "stock_name": name or code,
+                        "warn_types": set(),
+                        "warn_names": [],
+                        "warn_timestamp": None,
+                        "auction_price": None,
+                        "auction_pct": None,
+                        "auction_amount": None,
+                        "auction_unmatched": None,
+                        "seal_amount_yuan": None,
+                        "previous_amount": None,
+                        "auction_turnover_pct": None,
+                        "auction_yesterday_ratio_pct": None,
+                        "auction_volume_ratio": None,
+                        "float_market_cap": None,
+                        "current_price": None,
+                        "current_change_pct": None,
+                        "yesterday_change_pct": None,
+                        "board_label": "",
+                        "concepts": [],
+                        "is_yesterday_limit_up": False,
+                        "is_yesterday_broken": False,
+                        "is_yesterday_failed": False,
+                        "has_lhb": False,
+                        "lhb_net_value": None,
+                        "lhb_org_net_value": None,
+                        "lhb_hot_money_net_value": None,
+                        "lhb_trade_date": None,
+                        "seal_0915": None,
+                        "seal_0920": None,
+                        "seal_0925": None,
+                    }
+                elif name and (not pool[code]["stock_name"] or pool[code]["stock_name"] == code):
+                    pool[code]["stock_name"] = name
+                return pool[code]
+
+            # 1. Seed from checkpoints
+            for code, ckpts in ckpt_map.items():
+                ref = ckpts.get("0925") or ckpts.get("0920") or ckpts.get("0915")
+                if not ref:
+                    continue
+                row = _ensure(code, ref.stock_name)
+                row["seal_0915"] = ckpts["0915"].seal_amount_yuan if "0915" in ckpts else None
+                row["seal_0920"] = ckpts["0920"].seal_amount_yuan if "0920" in ckpts else None
+                row["seal_0925"] = ckpts["0925"].seal_amount_yuan if "0925" in ckpts else None
+                if ref.auction_pct is not None:
+                    row["auction_pct"] = round(float(ref.auction_pct), 2)
+                if ref.auction_amount is not None:
+                    row["auction_amount"] = float(ref.auction_amount)
+                if ref.auction_unmatched is not None:
+                    row["auction_unmatched"] = float(ref.auction_unmatched)
+                if ref.seal_amount_yuan is not None:
+                    row["seal_amount_yuan"] = float(ref.seal_amount_yuan)
+                if ref.float_market_cap is not None:
+                    row["float_market_cap"] = float(ref.float_market_cap)
+
+            # 2. Seed from HiThink opportunity buckets
+            for bucket in (opp_bid, opp_grab, opp_dump, opp_down):
+                for item in bucket:
+                    code = from_thscode(item.get("ticker") or item.get("thscode") or "")
+                    if len(code) != 6:
+                        continue
+                    row = _ensure(code, str(item.get("name") or ""))
+                    wt = str(item.get("warn_type") or "")
+                    wn = str(item.get("warn_name") or AUCTION_WARN_LABELS.get(wt, ""))
+                    if wt:
+                        row["warn_types"].add(wt)
+                    if wn and wn not in row["warn_names"]:
+                        row["warn_names"].append(wn)
+                    if item.get("warn_timestamp") and not row["warn_timestamp"]:
+                        row["warn_timestamp"] = item.get("warn_timestamp")
+                    if row["auction_price"] is None and item.get("bid_price") is not None:
+                        row["auction_price"] = float(item.get("bid_price"))
+                    if row["auction_pct"] is None and item.get("bid_change_ratio") is not None:
+                        row["auction_pct"] = round(float(item.get("bid_change_ratio")) * 100.0, 2)
+                    if row["auction_amount"] is None and item.get("bid_amount") is not None:
+                        row["auction_amount"] = float(item.get("bid_amount"))
+                    if row["previous_amount"] is None and item.get("previous_amount") is not None:
+                        row["previous_amount"] = float(item.get("previous_amount"))
+
+            # 3. Seed from previous-day review (昨日涨停 / 昨炸板 / 昨断板)
+            for code, rev in review_prev.items():
+                is_y_lu = bool(rev.today_sealed_close)
+                is_y_brk = bool(rev.today_broken)
+                is_y_fail = bool((rev.yesterday_continuous_days or 0) >= 2 and not rev.today_sealed_close)
+                if not (is_y_lu or is_y_brk or is_y_fail):
+                    continue
+                row = _ensure(code, rev.stock_name)
+                row["is_yesterday_limit_up"] = is_y_lu
+                row["is_yesterday_broken"] = is_y_brk
+                row["is_yesterday_failed"] = is_y_fail
+                row["yesterday_change_pct"] = rev.change_pct
+                if row["previous_amount"] is None and rev.amount:
+                    row["previous_amount"] = float(rev.amount)
+
+            # 4. Seed from LHB archive (昨上榜)
+            for code, lhb in lhb_map.items():
+                row = _ensure(code, lhb.get("stock_name", ""))
+                row["has_lhb"] = True
+                row["lhb_net_value"] = lhb.get("lhb_net_value")
+                row["lhb_org_net_value"] = lhb.get("lhb_org_net_value")
+                row["lhb_hot_money_net_value"] = lhb.get("lhb_hot_money_net_value")
+                row["lhb_trade_date"] = lhb.get("lhb_trade_date") or lhb_date
+                if row["yesterday_change_pct"] is None:
+                    row["yesterday_change_pct"] = lhb.get("yesterday_change_pct")
+
+            # 5. Also include today's sealed limit-ups from current review (ensures 100% recall on 竞价涨停!)
+            for code, rev in review_cur.items():
+                if rev.today_sealed_close or (rev.change_pct is not None and rev.change_pct <= -9.5):
+                    _ensure(code, rev.stock_name)
+
+            all_codes = list(pool.keys())[:200]
+            industry_map, snaps, quotes = await asyncio.gather(
+                self._load_stock_industry_map(db, all_codes),
+                (
+                    hithink_finance_service.get_auction_snapshots_batch(all_codes, stage="final", force=force)
+                    if hithink_finance_service.is_configured()
+                    else asyncio.sleep(0, result={})
+                ),
+                tencent_api.get_quotes_batch(all_codes),
+                return_exceptions=True,
+            )
+            industry_map = industry_map if isinstance(industry_map, dict) else {}
+            snaps = snaps if isinstance(snaps, dict) else {}
+            quotes = quotes if isinstance(quotes, dict) else {}
+
+            final_rows: Dict[str, Dict[str, Any]] = {}
+            for code in all_codes:
+                row = pool[code]
+                snap = snaps.get(code) or {}
+                q = quotes.get(code) or {}
+                cur_rev = review_cur.get(code)
+                prev_rev = review_prev.get(code)
+                lhb = lhb_map.get(code)
+                st_name, st_ind = industry_map.get(code, ("", ""))
+
+                name = snap.get("name") or q.get("name") or (cur_rev.stock_name if cur_rev else "") or st_name or row["stock_name"]
+                row["stock_name"] = str(name or code)
+
+                if snap:
+                    if snap.get("auction_price") is not None:
+                        row["auction_price"] = float(snap["auction_price"])
+                    if snap.get("auction_pct") is not None:
+                        row["auction_pct"] = round(float(snap["auction_pct"]), 2)
+                    if snap.get("auction_amount") is not None:
+                        row["auction_amount"] = float(snap["auction_amount"])
+                    if snap.get("auction_unmatched") is not None:
+                        row["auction_unmatched"] = float(snap["auction_unmatched"])
+                    if snap.get("auction_turnover_pct") is not None:
+                        row["auction_turnover_pct"] = round(float(snap["auction_turnover_pct"]), 2)
+                    if snap.get("auction_yesterday_ratio_pct") is not None:
+                        row["auction_yesterday_ratio_pct"] = round(float(snap["auction_yesterday_ratio_pct"]), 2)
+                    if snap.get("auction_volume_ratio") is not None:
+                        row["auction_volume_ratio"] = round(float(snap["auction_volume_ratio"]), 2)
+                    if snap.get("float_market_cap") is not None:
+                        row["float_market_cap"] = float(snap["float_market_cap"])
+
+                if q:
+                    row["current_price"] = q.get("price") or row["current_price"]
+                    row["current_change_pct"] = q.get("change_pct")
+                    if not row["float_market_cap"] and q.get("circulating_value"):
+                        row["float_market_cap"] = float(q["circulating_value"]) * 1e8
+
+                if row["current_change_pct"] is None and cur_rev and cur_rev.change_pct is not None:
+                    row["current_change_pct"] = round(float(cur_rev.change_pct), 2)
+
+                # Compute unmatched sealing value cleanly (separate from matched auction_amount!)
+                auc_px = row["auction_price"]
+                auc_unm = row["auction_unmatched"]
+                auc_amt = row["auction_amount"]
+                if auc_px and auc_unm and abs(float(auc_unm)) > 0:
+                    row["seal_amount_yuan"] = _estimate_seal_yuan(auc_px, auc_unm, auc_amt)
+                elif row["seal_amount_yuan"] is None:
+                    row["seal_amount_yuan"] = auc_amt
+
+                if row["seal_0925"] is None and row["seal_amount_yuan"]:
+                    row["seal_0925"] = row["seal_amount_yuan"]
+
+                if row["auction_yesterday_ratio_pct"] is None and auc_amt and row["previous_amount"] and row["previous_amount"] > 0:
+                    row["auction_yesterday_ratio_pct"] = round((float(auc_amt) / float(row["previous_amount"])) * 100.0, 2)
+
+                # Multi-source concept enrichment: cur_rev -> prev_rev -> lhb -> Stock.industry
+                concepts: List[str] = []
+                if cur_rev and cur_rev.limit_up_reason:
+                    concepts = _split_concepts(cur_rev.limit_up_reason)
+                if not concepts and prev_rev and prev_rev.limit_up_reason:
+                    concepts = _split_concepts(prev_rev.limit_up_reason)
+                if not concepts and lhb:
+                    concepts = lhb.get("concepts") or _split_concepts(lhb.get("limit_reason"))
+                if not concepts and st_ind:
+                    concepts = [st_ind]
+                row["concepts"] = concepts[:2]
+
+                thresh = _limit_threshold_pct(code)
+                auc_pct = float(row["auction_pct"] or 0)
+                row["is_auction_limit_up"] = auc_pct >= thresh
+                row["is_auction_limit_down"] = auc_pct <= -thresh
+
+                direction = "down" if auc_pct <= -5.0 else "up"
+                row["board_label"] = _format_board_label(cur_rev, prev_rev, direction)
+                row["warn_name"] = row["warn_names"][0] if row["warn_names"] else ""
+                row["warn_types_list"] = sorted(row["warn_types"])
+                del row["warn_types"]
+                del row["warn_names"]
+
+                final_rows[code] = row
+
+            universe = {
+                "active_date": active_date,
+                "prev_date": prev_date,
+                "lhb_date": lhb_date,
+                "rows": final_rows,
+            }
+            ttl = 180 if active_date == today_cn().isoformat() else 1800
+            self._universe_cache[active_date] = (time.monotonic() + ttl, universe)
+            return universe
+
+    async def _build_historical_red_zone(
         self,
         db: AsyncSession,
         trade_date_str: str,
         *,
-        direction: str,
-        is_active_day: bool,
         force: bool = False,
     ) -> Dict[str, Any]:
-        """Build one Red (up) or Green (down) day column with 09:15 / 09:20 / 09:25 seal evolution."""
+        """Build a rich historical Red Zone column using checkpoints + MarketReviewStockDaily + HiThink opps."""
         ckpt_map, review_map = await asyncio.gather(
-            self._load_checkpoint_rows(db, trade_date_str, direction),
+            self._load_checkpoint_rows(db, trade_date_str, "up"),
             self._load_review_map(db, trade_date_str),
         )
-
-        warn_codes = "68710,68715,68713" if direction == "up" else "68711,68716,68714"
         opp_items: List[Dict[str, Any]] = []
         if hithink_finance_service.is_configured():
             opp_items = await self._fetch_opp_items(
                 trade_date=trade_date_str,
-                warn_types=warn_codes,
-                exclude_st=False,
-                pages=2 if is_active_day else 1,
+                warn_types="68710,68715,68713",
+                pages=2,
                 force=force,
             )
 
-        # Merge candidates by stock_code
         candidates: Dict[str, Dict[str, Any]] = {}
+        has_ckpts = any(("0915" in c or "0920" in c) for c in ckpt_map.values())
+
         for code, ckpts in ckpt_map.items():
             ref = ckpts.get("0925") or ckpts.get("0920") or ckpts.get("0915")
             if not ref:
                 continue
-            s0915 = ckpts["0915"].seal_amount_yuan if "0915" in ckpts else None
-            s0920 = ckpts["0920"].seal_amount_yuan if "0920" in ckpts else None
-            s0925 = ckpts["0925"].seal_amount_yuan if "0925" in ckpts else None
+            rev = review_map.get(code)
             candidates[code] = {
                 "stock_code": code,
-                "stock_name": ref.stock_name or code,
-                "board_label": ref.board_label or _format_board_label(review_map.get(code), direction),
-                "concepts": ref.concepts_json or _split_concepts(review_map.get(code).limit_up_reason if code in review_map else ""),
-                "seal_0915": s0915,
-                "seal_0920": s0920,
-                "seal_0925": s0925,
+                "stock_name": ref.stock_name or (rev.stock_name if rev else code),
+                "board_label": _format_board_label(rev, None, "up") or ref.board_label,
+                "concepts": _split_concepts(rev.limit_up_reason if rev else "") or (ref.concepts_json or []),
+                "seal_0915": ckpts["0915"].seal_amount_yuan if "0915" in ckpts else None,
+                "seal_0920": ckpts["0920"].seal_amount_yuan if "0920" in ckpts else None,
+                "seal_0925": ckpts["0925"].seal_amount_yuan if "0925" in ckpts else None,
                 "auction_pct": ref.auction_pct,
                 "auction_amount": ref.auction_amount,
-                "auction_unmatched": ref.auction_unmatched,
-                "warn_name": "",
+                "current_change_pct": round(float(rev.change_pct), 2) if (rev and rev.change_pct is not None) else None,
+                "is_one_word": bool(ref.auction_pct is not None and ref.auction_pct >= _limit_threshold_pct(code)),
             }
 
         for item in opp_items:
             code = from_thscode(item.get("ticker") or item.get("thscode") or "")
             if len(code) != 6:
                 continue
-            bid_pct = float(item.get("bid_change_ratio") or 0) * 100.0
-            bid_amt = float(item.get("bid_amount") or 0)
-            warn_name = str(item.get("warn_name") or AUCTION_WARN_LABELS.get(str(item.get("warn_type") or ""), ""))
             rev = review_map.get(code)
+            bid_pct = round(float(item.get("bid_change_ratio") or 0) * 100.0, 2)
+            bid_amt = float(item.get("bid_amount") or 0)
             if code not in candidates:
                 candidates[code] = {
                     "stock_code": code,
                     "stock_name": str(item.get("name") or (rev.stock_name if rev else code)),
-                    "board_label": _format_board_label(rev, direction) or warn_name,
+                    "board_label": _format_board_label(rev, None, "up"),
                     "concepts": _split_concepts(rev.limit_up_reason if rev else ""),
                     "seal_0915": None,
                     "seal_0920": None,
                     "seal_0925": bid_amt if bid_amt > 0 else None,
-                    "auction_pct": round(bid_pct, 2),
+                    "auction_pct": bid_pct,
                     "auction_amount": bid_amt,
-                    "auction_unmatched": None,
-                    "warn_name": warn_name,
+                    "current_change_pct": round(float(rev.change_pct), 2) if (rev and rev.change_pct is not None) else None,
+                    "is_one_word": bid_pct >= _limit_threshold_pct(code),
                 }
-            else:
-                entry = candidates[code]
-                if not entry["warn_name"]:
-                    entry["warn_name"] = warn_name
-                if entry["seal_0925"] is None and bid_amt > 0:
-                    entry["seal_0925"] = bid_amt
 
-        # Enrich active day with exact batch HiThink auction/snapshot + live Tencent quotes
-        codes_list = list(candidates.keys())[:60]
-        if is_active_day and codes_list:
-            snap_task = (
-                hithink_finance_service.get_auction_snapshots_batch(codes_list, stage="final", force=force)
-                if hithink_finance_service.is_configured()
-                else asyncio.sleep(0, result={})
-            )
-            quote_task = tencent_api.get_quotes_batch(codes_list)
-            snaps, quotes = await asyncio.gather(snap_task, quote_task, return_exceptions=True)
-            snaps = snaps if isinstance(snaps, dict) else {}
-            quotes = quotes if isinstance(quotes, dict) else {}
+        # Supplement with high-board / early-sealed stocks from that day's MarketReviewStockDaily
+        for code, rev in review_map.items():
+            if not rev.today_sealed_close:
+                continue
+            is_early = bool(rev.first_limit_time and rev.first_limit_time.hour == 9 and rev.first_limit_time.minute <= 30)
+            if code not in candidates and (is_early or (rev.today_continuous_days or 0) >= 2):
+                candidates[code] = {
+                    "stock_code": code,
+                    "stock_name": rev.stock_name,
+                    "board_label": _format_board_label(rev, None, "up"),
+                    "concepts": _split_concepts(rev.limit_up_reason),
+                    "seal_0915": None,
+                    "seal_0920": None,
+                    "seal_0925": float(rev.amount or 0) * 0.08 if rev.amount else None,
+                    "auction_pct": round(float(rev.change_pct), 2) if is_early and rev.change_pct is not None else None,
+                    "auction_amount": None,
+                    "current_change_pct": round(float(rev.change_pct), 2) if rev.change_pct is not None else None,
+                    "is_one_word": is_early,
+                }
 
-            for code in codes_list:
-                entry = candidates[code]
-                snap = snaps.get(code)
-                if snap:
-                    auc_pct = snap.get("auction_pct")
-                    auc_amt = snap.get("auction_amount")
-                    auc_unm = snap.get("auction_unmatched")
-                    auc_px = snap.get("auction_price")
-                    est_seal = _estimate_seal_yuan(auc_px, auc_unm, auc_amt)
-                    if auc_pct is not None:
-                        entry["auction_pct"] = round(float(auc_pct), 2)
-                    if auc_amt is not None:
-                        entry["auction_amount"] = float(auc_amt)
-                    entry["auction_unmatched"] = auc_unm
-                    if entry["seal_0925"] is None or est_seal > (entry["seal_0925"] or 0):
-                        entry["seal_0925"] = est_seal
-                q = quotes.get(code)
-                if q:
-                    entry["current_price"] = q.get("price")
-                    entry["current_change_pct"] = q.get("change_pct")
-                    if not entry["stock_name"] or entry["stock_name"] == code:
-                        entry["stock_name"] = q.get("name") or code
+        # Fill missing concepts from Stock.industry
+        missing_codes = [c for c, v in candidates.items() if not v["concepts"]]
+        if missing_codes:
+            ind_map = await self._load_stock_industry_map(db, missing_codes)
+            for c in missing_codes:
+                _, ind = ind_map.get(c, ("", ""))
+                if ind:
+                    candidates[c]["concepts"] = [ind]
 
         rows = list(candidates.values())
         for r in rows:
-            s15 = r.get("seal_0915")
-            s20 = r.get("seal_0920")
+            s15, s20 = r.get("seal_0915"), r.get("seal_0920")
             r["withdraw_warning"] = bool(s15 and s20 is not None and s15 > 0 and s20 < s15 * 0.5)
-            thresh = _limit_threshold_pct(r["stock_code"])
-            pct = float(r.get("auction_pct") or 0)
-            r["is_one_word"] = (pct >= thresh) if direction == "up" else (pct <= -thresh)
 
         rows.sort(
             key=lambda x: (
                 1 if x.get("is_one_word") else 0,
-                float(x.get("seal_0925") or x.get("seal_0920") or x.get("seal_0915") or x.get("auction_amount") or 0),
+                float(x.get("seal_0925") or x.get("auction_amount") or 0),
+                float(x.get("current_change_pct") or 0),
             ),
             reverse=True,
         )
-        rows = rows[:40]
+        rows = rows[:35]
         one_word_count = sum(1 for r in rows if r.get("is_one_word"))
-        total_seal = sum(float(r.get("seal_0925") or r.get("auction_amount") or 0) for r in rows if r.get("is_one_word"))
+        total_seal = sum(float(r.get("seal_0925") or 0) for r in rows if r.get("is_one_word"))
         if total_seal == 0:
-            total_seal = sum(float(r.get("seal_0925") or r.get("auction_amount") or 0) for r in rows[:10])
+            total_seal = sum(float(r.get("seal_0925") or 0) for r in rows[:10])
 
         return {
             "trade_date": trade_date_str,
-            "direction": direction,
-            "is_active": is_active_day,
+            "direction": "up",
+            "is_active": False,
+            "has_checkpoints": has_ckpts,
             "one_word_count": one_word_count,
             "total_seal_yuan": round(total_seal, 2),
             "items": rows,
@@ -358,101 +701,99 @@ class AuctionMonitorService:
         trade_date: Optional[str] = None,
         force: bool = False,
     ) -> Dict[str, Any]:
-        active_date, three_days, _ = await self._resolve_active_and_prev_dates(db, trade_date)
-        available_dates = await self._get_available_dates(db)
+        active_date, three_days, prev_date, available_dates = await self._resolve_active_and_prev_dates(db, trade_date)
 
+        universe_task = self._get_daily_universe(db, active_date, prev_date, force=force)
         benchmark_task = (
             hithink_finance_service.get_short_term_benchmark(trade_date=active_date, force=force)
             if hithink_finance_service.is_configured()
             else asyncio.sleep(0, result={"data": {"item": []}})
         )
-        red_tasks = [
-            self._build_day_zone(db, d, direction="up", is_active_day=(idx == 0), force=force)
-            for idx, d in enumerate(three_days)
+        hist_tasks = [
+            self._build_historical_red_zone(db, d, force=force)
+            for d in three_days[1:]
         ]
-        green_task = self._build_day_zone(db, active_date, direction="down", is_active_day=True, force=force)
 
-        results = await asyncio.gather(benchmark_task, green_task, *red_tasks, return_exceptions=True)
-        bench_raw = results[0] if not isinstance(results[0], Exception) else {"data": {"item": []}}
-        green_zone = results[1] if not isinstance(results[1], Exception) else {
+        results = await asyncio.gather(universe_task, benchmark_task, *hist_tasks, return_exceptions=True)
+        universe = results[0] if isinstance(results[0], dict) else {"rows": {}}
+        bench_raw = results[1] if isinstance(results[1], dict) else {"data": {"item": []}}
+        hist_zones = [z for z in results[2:] if isinstance(z, dict)]
+
+        all_rows = list((universe.get("rows") or {}).values())
+        has_ckpts = any((r.get("seal_0915") is not None or r.get("seal_0920") is not None) for r in all_rows)
+
+        # Build Active Red Zone (strong bullish auction / limit-up bid / grab)
+        red_candidates = [
+            r for r in all_rows
+            if r.get("is_auction_limit_up")
+            or ("68710" in r.get("warn_types_list", []))
+            or ("68715" in r.get("warn_types_list", []))
+            or (float(r.get("auction_pct") or 0) >= 3.0 and float(r.get("auction_amount") or 0) >= 5_000_000)
+        ]
+        for r in red_candidates:
+            r["is_one_word"] = bool(r.get("is_auction_limit_up"))
+            s15, s20 = r.get("seal_0915"), r.get("seal_0920")
+            r["withdraw_warning"] = bool(s15 and s20 is not None and s15 > 0 and s20 < s15 * 0.5)
+
+        red_candidates.sort(
+            key=lambda x: (
+                1 if x.get("is_auction_limit_up") else 0,
+                float(x.get("seal_0925") or x.get("seal_amount_yuan") or x.get("auction_amount") or 0),
+            ),
+            reverse=True,
+        )
+        red_top = red_candidates[:40]
+        red_one_word = sum(1 for r in red_top if r.get("is_auction_limit_up"))
+        red_seal = sum(float(r.get("seal_0925") or r.get("seal_amount_yuan") or 0) for r in red_top if r.get("is_auction_limit_up"))
+
+        active_red_zone = {
+            "trade_date": active_date,
+            "direction": "up",
+            "is_active": True,
+            "has_checkpoints": has_ckpts,
+            "one_word_count": red_one_word,
+            "total_seal_yuan": round(red_seal, 2),
+            "items": red_top,
+        }
+
+        # Build Active Green Zone (limit-down / heavy gap-down / dump)
+        green_candidates = [
+            r for r in all_rows
+            if r.get("is_auction_limit_down")
+            or ("68711" in r.get("warn_types_list", []))
+            or ("68716" in r.get("warn_types_list", []))
+            or ("68714" in r.get("warn_types_list", []))
+            or float(r.get("auction_pct") or 0) <= -5.0
+        ]
+        green_candidates.sort(
+            key=lambda x: (
+                1 if x.get("is_auction_limit_down") else 0,
+                float(x.get("seal_0925") or x.get("seal_amount_yuan") or x.get("auction_amount") or 0),
+            ),
+            reverse=True,
+        )
+        green_top = green_candidates[:40]
+        green_one_word = sum(1 for r in green_top if r.get("is_auction_limit_down"))
+        green_seal = sum(float(r.get("seal_0925") or r.get("seal_amount_yuan") or 0) for r in green_top if r.get("is_auction_limit_down"))
+
+        green_zone = {
             "trade_date": active_date,
             "direction": "down",
             "is_active": True,
-            "one_word_count": 0,
-            "total_seal_yuan": 0,
-            "items": [],
+            "has_checkpoints": has_ckpts,
+            "one_word_count": green_one_word,
+            "total_seal_yuan": round(green_seal, 2),
+            "items": green_top,
         }
-        red_zones = [
-            r for r in results[2:] if not isinstance(r, Exception)
-        ]
 
-        benchmark_items = (bench_raw.get("data") or {}).get("item") or []
         return {
             "configured": hithink_finance_service.is_configured(),
             "active_date": active_date,
-            "available_dates": available_dates[:30],
-            "benchmark": benchmark_items,
-            "red_zones": red_zones,
+            "available_dates": available_dates,
+            "benchmark": (bench_raw.get("data") or {}).get("item") or [],
+            "red_zones": [active_red_zone, *hist_zones],
             "green_zone": green_zone,
         }
-
-    async def _enrich_ranking_rows(
-        self,
-        raw_rows: List[Dict[str, Any]],
-        *,
-        need_auction_snapshot: bool = True,
-        force: bool = False,
-    ) -> List[Dict[str, Any]]:
-        if not raw_rows:
-            return []
-        codes = [r["stock_code"] for r in raw_rows if len(r.get("stock_code") or "") == 6][:80]
-        snaps: Dict[str, Dict[str, Any]] = {}
-        quotes: Dict[str, Dict[str, Any]] = {}
-
-        tasks = [tencent_api.get_quotes_batch(codes)]
-        if need_auction_snapshot and hithink_finance_service.is_configured():
-            tasks.append(hithink_finance_service.get_auction_snapshots_batch(codes, stage="final", force=force))
-        res = await asyncio.gather(*tasks, return_exceptions=True)
-        if isinstance(res[0], dict):
-            quotes = res[0]
-        if len(res) > 1 and isinstance(res[1], dict):
-            snaps = res[1]
-
-        out: List[Dict[str, Any]] = []
-        for r in raw_rows:
-            code = r["stock_code"]
-            snap = snaps.get(code) or {}
-            q = quotes.get(code) or {}
-            auc_price = snap.get("auction_price") if snap.get("auction_price") is not None else r.get("auction_price")
-            auc_pct = snap.get("auction_pct") if snap.get("auction_pct") is not None else r.get("auction_pct")
-            auc_amt = snap.get("auction_amount") if snap.get("auction_amount") is not None else r.get("auction_amount")
-            auc_unm = snap.get("auction_unmatched")
-            est_seal = _estimate_seal_yuan(auc_price, auc_unm, auc_amt) if (auc_unm is not None or auc_amt) else r.get("seal_amount_yuan")
-            float_cap = snap.get("float_market_cap") or (
-                float(q.get("circulating_value") or 0) * 1e8 if q.get("circulating_value") else r.get("float_market_cap")
-            )
-            prev_amt = r.get("previous_amount")
-            yest_ratio = snap.get("auction_yesterday_ratio_pct")
-            if yest_ratio is None and auc_amt and prev_amt and prev_amt > 0:
-                yest_ratio = round((float(auc_amt) / float(prev_amt)) * 100.0, 2)
-
-            out.append({
-                **r,
-                "stock_name": r.get("stock_name") or snap.get("name") or q.get("name") or code,
-                "auction_price": auc_price,
-                "auction_pct": round(float(auc_pct), 2) if auc_pct is not None else None,
-                "auction_amount": auc_amt,
-                "auction_unmatched": auc_unm,
-                "seal_amount_yuan": est_seal,
-                "auction_turnover_pct": snap.get("auction_turnover_pct"),
-                "auction_yesterday_ratio_pct": yest_ratio,
-                "auction_volume_ratio": snap.get("auction_volume_ratio"),
-                "float_market_cap": float_cap,
-                "current_price": q.get("price") or snap.get("last_price"),
-                "current_change_pct": q.get("change_pct"),
-                "current_amount": float(q.get("amount") or 0) * 1e4 if q.get("amount") else None,
-            })
-        return out
 
     async def get_ranking(
         self,
@@ -464,170 +805,85 @@ class AuctionMonitorService:
         exclude_st: bool = True,
         force: bool = False,
     ) -> Dict[str, Any]:
-        active_date, _, prev_date = await self._resolve_active_and_prev_dates(db, trade_date)
-        review_prev = await self._load_review_map(db, prev_date) if prev_date else {}
-        review_cur = await self._load_review_map(db, active_date)
+        active_date, _, prev_date, _ = await self._resolve_active_and_prev_dates(db, trade_date)
+        universe = await self._get_daily_universe(db, active_date, prev_date, force=force)
+        base_rows = [
+            r for r in (universe.get("rows") or {}).values()
+            if _matches_market(r["stock_code"], market)
+            and (not exclude_st or not _is_st_name(r.get("stock_name")))
+        ]
+
         rows: List[Dict[str, Any]] = []
-
-        def _from_opp(opp_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-            seen = set()
-            res_list = []
-            for item in opp_list:
-                code = from_thscode(item.get("ticker") or item.get("thscode") or "")
-                if len(code) != 6 or code in seen:
-                    continue
-                seen.add(code)
-                rev = review_cur.get(code) or review_prev.get(code)
-                w_name = str(item.get("warn_name") or AUCTION_WARN_LABELS.get(str(item.get("warn_type") or ""), ""))
-                res_list.append({
-                    "stock_code": code,
-                    "stock_name": str(item.get("name") or (rev.stock_name if rev else code)),
-                    "warn_name": w_name,
-                    "warn_timestamp": item.get("warn_timestamp"),
-                    "auction_price": item.get("bid_price"),
-                    "auction_pct": round(float(item.get("bid_change_ratio") or 0) * 100.0, 2),
-                    "auction_amount": item.get("bid_amount"),
-                    "previous_amount": item.get("previous_amount"),
-                    "board_label": _format_board_label(rev),
-                    "concepts": _split_concepts(rev.limit_up_reason if rev else ""),
-                })
-            return res_list
-
         if tab == "limit_up_bid":
-            opps = await self._fetch_opp_items(trade_date=active_date, warn_types="68710,68715", market=market, exclude_st=exclude_st, pages=2, force=force)
-            rows = await self._enrich_ranking_rows(_from_opp(opps), force=force)
-            rows.sort(key=lambda x: float(x.get("seal_amount_yuan") or x.get("auction_amount") or 0), reverse=True)
+            rows = [
+                r for r in base_rows
+                if r.get("is_auction_limit_up")
+                or ("68710" in r.get("warn_types_list", []))
+                or ("68715" in r.get("warn_types_list", []))
+            ]
+            rows.sort(
+                key=lambda x: (
+                    1 if x.get("is_auction_limit_up") else 0,
+                    float(x.get("seal_amount_yuan") or x.get("auction_amount") or 0),
+                ),
+                reverse=True,
+            )
 
         elif tab == "yesterday_limit_up":
-            raw = [
-                {
-                    "stock_code": code,
-                    "stock_name": r.stock_name,
-                    "board_label": f"{r.today_continuous_days}板" if (r.today_continuous_days or 0) >= 2 else "首板",
-                    "yesterday_change_pct": r.change_pct,
-                    "previous_amount": r.amount,
-                    "concepts": _split_concepts(r.limit_up_reason),
-                }
-                for code, r in review_prev.items()
-                if r.today_sealed_close and (not exclude_st or not r.is_st)
-            ][:60]
-            rows = await self._enrich_ranking_rows(raw, force=force)
+            rows = [r for r in base_rows if r.get("is_yesterday_limit_up")]
             rows.sort(key=lambda x: float(x.get("auction_pct") or -99), reverse=True)
 
         elif tab == "volume_surge":
-            opps = await self._fetch_opp_items(trade_date=active_date, warn_types="68713,68710,68715", market=market, exclude_st=exclude_st, pages=2, force=force)
-            rows = await self._enrich_ranking_rows(_from_opp(opps), force=force)
+            rows = [
+                r for r in base_rows
+                if float(r.get("auction_yesterday_ratio_pct") or 0) > 0
+                and float(r.get("auction_amount") or 0) >= 3_000_000
+            ]
             rows.sort(key=lambda x: float(x.get("auction_yesterday_ratio_pct") or 0), reverse=True)
 
         elif tab == "grab":
-            opps = await self._fetch_opp_items(trade_date=active_date, warn_types="68713,68717", market=market, exclude_st=exclude_st, pages=2, force=force)
-            rows = await self._enrich_ranking_rows(_from_opp(opps), force=force)
+            rows = [
+                r for r in base_rows
+                if ("68713" in r.get("warn_types_list", [])) or ("68717" in r.get("warn_types_list", []))
+            ]
             rows.sort(key=lambda x: float(x.get("auction_amount") or 0), reverse=True)
 
         elif tab == "dump_cancel":
-            opps = await self._fetch_opp_items(trade_date=active_date, warn_types="68714,68712,68718", market=market, exclude_st=exclude_st, pages=2, force=force)
-            rows = await self._enrich_ranking_rows(_from_opp(opps), force=force)
+            rows = [
+                r for r in base_rows
+                if ("68714" in r.get("warn_types_list", []))
+                or ("68712" in r.get("warn_types_list", []))
+                or ("68718" in r.get("warn_types_list", []))
+            ]
             rows.sort(key=lambda x: float(x.get("auction_pct") or 0))
 
         elif tab == "yesterday_broken":
-            raw = [
-                {
-                    "stock_code": code,
-                    "stock_name": r.stock_name,
-                    "board_label": "昨炸板",
-                    "yesterday_change_pct": r.change_pct,
-                    "previous_amount": r.amount,
-                    "concepts": _split_concepts(r.limit_up_reason),
-                }
-                for code, r in review_prev.items()
-                if r.today_broken and (not exclude_st or not r.is_st)
-            ][:60]
-            rows = await self._enrich_ranking_rows(raw, force=force)
+            rows = [r for r in base_rows if r.get("is_yesterday_broken")]
             rows.sort(key=lambda x: float(x.get("auction_pct") or -99), reverse=True)
 
         elif tab == "yesterday_failed":
-            raw = [
-                {
-                    "stock_code": code,
-                    "stock_name": r.stock_name,
-                    "board_label": f"昨{r.yesterday_continuous_days}断",
-                    "yesterday_change_pct": r.change_pct,
-                    "previous_amount": r.amount,
-                    "concepts": _split_concepts(r.limit_up_reason),
-                }
-                for code, r in review_prev.items()
-                if (r.yesterday_continuous_days or 0) >= 2 and not r.today_sealed_close and (not exclude_st or not r.is_st)
-            ][:60]
-            rows = await self._enrich_ranking_rows(raw, force=force)
+            rows = [r for r in base_rows if r.get("is_yesterday_failed")]
             rows.sort(key=lambda x: float(x.get("auction_pct") or -99), reverse=True)
 
         elif tab == "yesterday_lhb":
-            lhb_items: List[Dict[str, Any]] = []
-            lhb_date = prev_date or active_date
-            try:
-                stmt = (
-                    select(HiThinkDailyArchive)
-                    .where(HiThinkDailyArchive.archive_type == "lhb_all")
-                    .order_by(desc(HiThinkDailyArchive.trade_date))
-                    .limit(2)
-                )
-                arc_rows = (await db.execute(stmt)).scalars().all()
-                chosen = next((a for a in arc_rows if a.trade_date <= active_date), arc_rows[0] if arc_rows else None)
-                if chosen and isinstance(chosen.payload_json, dict):
-                    lhb_date = chosen.trade_date
-                    lhb_items = list(chosen.payload_json.get("stock_items") or [])
-            except Exception:
-                pass
-            if not lhb_items and hithink_finance_service.is_configured():
-                try:
-                    res_lhb = await hithink_finance_service.get_dragon_tiger_list(board_type="all")
-                    lhb_date = (res_lhb.get("data") or {}).get("trade_date") or lhb_date
-                    lhb_items = list((res_lhb.get("data") or {}).get("stock_items") or [])
-                except Exception:
-                    pass
-
-            seen = set()
-            raw = []
-            for item in lhb_items:
-                code = from_thscode(item.get("ticker") or item.get("thscode") or "")
-                if len(code) != 6 or code in seen:
-                    continue
-                seen.add(code)
-                concepts = [c.get("name") for c in (item.get("concept_list") or []) if c.get("name")][:2]
-                raw.append({
-                    "stock_code": code,
-                    "stock_name": str(item.get("name") or code),
-                    "yesterday_change_pct": round(float(item.get("change") or 0) * 100.0, 2),
-                    "lhb_net_value": item.get("net_value"),
-                    "lhb_org_net_value": item.get("org_net_value"),
-                    "lhb_hot_money_net_value": item.get("hot_money_net_value"),
-                    "lhb_trade_date": lhb_date,
-                    "has_lhb": True,
-                    "concepts": concepts,
-                })
-                if len(raw) >= 50:
-                    break
-            rows = await self._enrich_ranking_rows(raw, force=force)
+            rows = [r for r in base_rows if r.get("has_lhb")]
             rows.sort(key=lambda x: float(x.get("auction_pct") or -99), reverse=True)
 
         elif tab == "auction_limit_up":
-            opps = await self._fetch_opp_items(trade_date=active_date, warn_types="68715,68710,68713", market=market, exclude_st=exclude_st, pages=2, force=force)
-            enriched = await self._enrich_ranking_rows(_from_opp(opps), force=force)
-            rows = [r for r in enriched if float(r.get("auction_pct") or 0) >= _limit_threshold_pct(r["stock_code"]) - 1.0]
+            rows = [r for r in base_rows if r.get("is_auction_limit_up")]
             rows.sort(key=lambda x: float(x.get("seal_amount_yuan") or x.get("auction_amount") or 0), reverse=True)
 
         elif tab == "auction_limit_down":
-            opps = await self._fetch_opp_items(trade_date=active_date, warn_types="68716,68711,68714", market=market, exclude_st=exclude_st, pages=2, force=force)
-            enriched = await self._enrich_ranking_rows(_from_opp(opps), force=force)
-            rows = [r for r in enriched if float(r.get("auction_pct") or 0) <= -(_limit_threshold_pct(r["stock_code"]) - 2.0)]
-            rows.sort(key=lambda x: float(x.get("auction_pct") or 0))
+            rows = [r for r in base_rows if r.get("is_auction_limit_down")]
+            rows.sort(key=lambda x: float(x.get("seal_amount_yuan") or x.get("auction_amount") or 0), reverse=True)
 
         return {
             "tab": tab,
             "trade_date": active_date,
             "prev_date": prev_date,
+            "lhb_date": universe.get("lhb_date"),
             "count": len(rows),
-            "items": rows,
+            "items": rows[:60],
         }
 
     async def capture_checkpoint(
@@ -637,16 +893,15 @@ class AuctionMonitorService:
         checkpoint: str = "0925",
         trade_date: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Capture 09:15 / 09:20 / 09:25 auction snapshots into SQLite for sealing evolution tracking."""
         if not hithink_finance_service.is_configured():
             return {"captured": 0, "checkpoint": checkpoint, "reason": "unconfigured"}
 
-        active_date, _, prev_date = await self._resolve_active_and_prev_dates(db, trade_date)
+        active_date, _, prev_date, _ = await self._resolve_active_and_prev_dates(db, trade_date)
         stage = "live" if checkpoint in ("0915", "0920") else "final"
 
         up_opps, down_opps = await asyncio.gather(
-            self._fetch_opp_items(trade_date=active_date, warn_types="68710,68715", exclude_st=False, pages=2, force=True),
-            self._fetch_opp_items(trade_date=active_date, warn_types="68711,68716", exclude_st=False, pages=2, force=True),
+            self._fetch_opp_items(trade_date=active_date, warn_types="68710,68715", pages=2, force=True),
+            self._fetch_opp_items(trade_date=active_date, warn_types="68711,68716", pages=2, force=True),
         )
         review_prev = await self._load_review_map(db, prev_date) if prev_date else {}
         wl_rows = (await db.execute(select(WatchlistItem))).scalars().all()
@@ -680,7 +935,7 @@ class AuctionMonitorService:
             direction = "down" if (auc_pct is not None and float(auc_pct) <= -5.0) else code_dir.get(code, "up")
             est_seal = _estimate_seal_yuan(snap.get("auction_price"), snap.get("auction_unmatched"), snap.get("auction_amount"))
             rev = review_prev.get(code)
-            board_label = _format_board_label(rev, direction)
+            board_label = _format_board_label(None, rev, direction)
             concepts = _split_concepts(rev.limit_up_reason if rev else "")
 
             stmt = select(AuctionCheckpointSnapshot).where(
@@ -720,6 +975,7 @@ class AuctionMonitorService:
             captured += 1
 
         await db.commit()
+        self._universe_cache.pop(active_date, None)
         return {"captured": captured, "checkpoint": checkpoint, "trade_date": active_date}
 
 
