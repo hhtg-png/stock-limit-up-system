@@ -289,7 +289,7 @@
         >
           <el-table-column v-if="batchMode" type="selection" width="36" />
 
-          <el-table-column label="标的" min-width="142" fixed>
+          <el-table-column label="标的" min-width="124" fixed>
             <template #default="{ row }">
               <div class="rank-stock-cell">
                 <el-icon
@@ -314,19 +314,19 @@
             </template>
           </el-table-column>
 
-          <el-table-column prop="auction_pct" label="竞涨" width="76" align="right" sortable>
+          <el-table-column prop="auction_pct" label="竞涨" width="66" align="right" sortable>
             <template #default="{ row }">
               <span :class="numClass(row.auction_pct)">{{ formatSignedPct(row.auction_pct) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column prop="current_change_pct" label="现涨" width="76" align="right" sortable>
+          <el-table-column prop="current_change_pct" label="现涨" width="66" align="right" sortable>
             <template #default="{ row }">
               <span :class="numClass(row.current_change_pct)">{{ formatSignedPct(row.current_change_pct) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column prop="seal_amount_yuan" label="封单 / 撮合" width="108" align="right" sortable>
+          <el-table-column prop="seal_amount_yuan" label="封/撮" width="90" align="right" sortable>
             <template #default="{ row }">
               <div class="two-line-num">
                 <span :class="sealColorClass(row)">
@@ -339,7 +339,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column prop="auction_yesterday_ratio_pct" label="竞昨比" width="78" align="right" sortable>
+          <el-table-column prop="auction_yesterday_ratio_pct" label="竞昨比" width="68" align="right" sortable>
             <template #default="{ row }">
               <span :class="(row.auction_yesterday_ratio_pct || 0) >= 8 ? 'is-up' : ''">
                 {{ row.auction_yesterday_ratio_pct != null ? `${row.auction_yesterday_ratio_pct.toFixed(1)}%` : '—' }}
@@ -347,19 +347,19 @@
             </template>
           </el-table-column>
 
-          <el-table-column prop="auction_turnover_pct" label="竞换" width="68" align="right" sortable>
+          <el-table-column prop="auction_turnover_pct" label="竞换" width="58" align="right" sortable>
             <template #default="{ row }">
               {{ row.auction_turnover_pct != null ? `${row.auction_turnover_pct.toFixed(2)}%` : '—' }}
             </template>
           </el-table-column>
 
-          <el-table-column prop="float_market_cap" label="流通值" width="84" align="right" sortable>
+          <el-table-column prop="float_market_cap" label="流通值" width="70" align="right" sortable>
             <template #default="{ row }">
               {{ formatYuan(row.float_market_cap) }}
             </template>
           </el-table-column>
 
-          <el-table-column v-if="activeTab === 'yesterday_lhb'" label="龙虎榜" width="112" align="right">
+          <el-table-column v-if="activeTab === 'yesterday_lhb'" label="龙虎榜" width="104" align="right">
             <template #default="{ row }">
               <div class="lhb-cell">
                 <span :class="numClass(row.lhb_net_value)">{{ formatYuan(row.lhb_net_value) }}</span>
@@ -370,7 +370,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="概念 / 行业" min-width="112" show-overflow-tooltip>
+          <el-table-column label="概念" min-width="92" show-overflow-tooltip>
             <template #default="{ row }">
               <span class="concept-str">{{ (row.concepts || []).join(' / ') || '—' }}</span>
             </template>
@@ -445,6 +445,7 @@ const marketFilter = ref('a_share')
 const excludeSt = ref(true)
 const searchKw = ref('')
 const rankingRows = ref<AuctionRankingRow[]>([])
+const tabCache = new Map<string, AuctionRankingRow[]>()
 let rankingSeq = 0
 
 const batchMode = ref(false)
@@ -611,6 +612,11 @@ async function loadOverview(force = false) {
 }
 
 async function loadRanking(force = false) {
+  const cacheKey = `${selectedDate.value || 'latest'}|${activeTab.value}|${marketFilter.value}|${excludeSt.value}`
+  if (!force && tabCache.has(cacheKey)) {
+    rankingRows.value = tabCache.get(cacheKey) || []
+    return
+  }
   const seq = ++rankingSeq
   rankingLoading.value = true
   try {
@@ -622,7 +628,9 @@ async function loadRanking(force = false) {
       force
     })
     if (seq !== rankingSeq) return
-    rankingRows.value = res.items || []
+    const items = res.items || []
+    tabCache.set(cacheKey, items)
+    rankingRows.value = items
   } catch (err: any) {
     if (seq !== rankingSeq) return
     ElMessage.error(err?.response?.data?.detail || '加载竞价榜单失败')
@@ -666,6 +674,7 @@ async function handleManualCapture() {
 }
 
 async function refreshAll(force = false) {
+  if (force) tabCache.clear()
   await Promise.all([loadOverview(force), loadRanking(force)])
 }
 
@@ -712,21 +721,21 @@ onMounted(() => {
     border-radius: 10px;
 
     /* Complete dark harmonization for ALL Element Plus controls */
-    :deep(.el-button--default) {
-      background: #18253d;
-      border-color: #2c3e5e;
-      color: #e2e8f0;
+    :deep(.el-button:not(.el-button--primary):not(.el-button--warning):not(.el-button--danger):not(.el-button--success):not(.is-link)) {
+      background: #18253d !important;
+      border-color: #2c3e5e !important;
+      color: #e2e8f0 !important;
 
       &:hover:not(.is-disabled) {
-        background: #223456;
-        border-color: #3b82f6;
-        color: #fff;
+        background: #223456 !important;
+        border-color: #3b82f6 !important;
+        color: #fff !important;
       }
 
       &.is-disabled {
-        background: #111a2b;
-        border-color: #1e2d47;
-        color: #475569;
+        background: #111a2b !important;
+        border-color: #1e2d47 !important;
+        color: #475569 !important;
       }
     }
 

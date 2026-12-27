@@ -122,9 +122,13 @@ class AuctionMonitorService:
 
     def __init__(self) -> None:
         self._universe_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        self._dates_cache: Optional[Tuple[float, List[str]]] = None
         self._universe_lock = asyncio.Lock()
 
     async def _get_available_dates(self, db: AsyncSession) -> List[str]:
+        now_ts = time.monotonic()
+        if self._dates_cache and now_ts < self._dates_cache[0]:
+            return list(self._dates_cache[1])
         dates_set = set()
         if hithink_finance_service.is_configured():
             for d in await hithink_finance_service.get_auction_opportunity_dates():
@@ -156,7 +160,9 @@ class AuctionMonitorService:
         except Exception:
             pass
 
-        return sorted(dates_set, reverse=True)
+        sorted_dates = sorted(dates_set, reverse=True)
+        self._dates_cache = (time.monotonic() + 300, sorted_dates)
+        return list(sorted_dates)
 
     async def _resolve_active_and_prev_dates(
         self,
