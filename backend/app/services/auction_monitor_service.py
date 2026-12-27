@@ -597,7 +597,9 @@ class AuctionMonitorService:
                 row["is_yesterday_failed"] = is_y_fail
                 row["yesterday_change_pct"] = rev.change_pct
                 if row["previous_amount"] is None and rev.amount:
-                    row["previous_amount"] = float(rev.amount)
+                    # MarketReviewStockDaily.amount is stored in 万元; convert to 元
+                    amt_val = float(rev.amount)
+                    row["previous_amount"] = amt_val * 10000.0 if amt_val < 1e7 else amt_val
 
             # 4. Seed from LHB archive (昨上榜)
             for code, lhb in lhb_map.items():
@@ -786,12 +788,18 @@ class AuctionMonitorService:
                     "is_one_word": bid_pct >= _limit_threshold_pct(code),
                 }
 
-        # Supplement with high-board / early-sealed stocks from that day's MarketReviewStockDaily
+        # Supplement with true call-auction one-word / high-board stocks from that day's MarketReviewStockDaily
         for code, rev in review_map.items():
             if not rev.today_sealed_close:
                 continue
-            is_early = bool(rev.first_limit_time and rev.first_limit_time.hour == 9 and rev.first_limit_time.minute <= 30)
-            if code not in candidates and (is_early or (rev.today_continuous_days or 0) >= 2):
+            is_auction_one_word = bool(
+                rev.first_limit_time
+                and rev.first_limit_time.hour == 9
+                and rev.first_limit_time.minute == 25
+                and rev.first_limit_time.second <= 15
+            )
+            if code not in candidates and (is_auction_one_word or (rev.today_continuous_days or 0) >= 2):
+                rev_amt_yuan = float(rev.amount) * 10000.0 if (rev.amount and float(rev.amount) < 1e7) else float(rev.amount or 0)
                 candidates[code] = {
                     "stock_code": code,
                     "stock_name": rev.stock_name,
@@ -799,11 +807,11 @@ class AuctionMonitorService:
                     "concepts": _split_concepts(rev.limit_up_reason),
                     "seal_0915": None,
                     "seal_0920": None,
-                    "seal_0925": float(rev.amount or 0) * 0.08 if rev.amount else None,
-                    "auction_pct": round(float(rev.change_pct), 2) if is_early and rev.change_pct is not None else None,
-                    "auction_amount": None,
+                    "seal_0925": None,
+                    "auction_pct": round(float(rev.change_pct), 2) if is_auction_one_word and rev.change_pct is not None else None,
+                    "auction_amount": rev_amt_yuan if rev_amt_yuan > 0 else None,
                     "current_change_pct": round(float(rev.change_pct), 2) if rev.change_pct is not None else None,
-                    "is_one_word": is_early,
+                    "is_one_word": is_auction_one_word,
                 }
 
         # Fill missing concepts from Stock.industry
