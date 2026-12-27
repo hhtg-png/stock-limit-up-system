@@ -11,6 +11,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.data_collectors.tencent_api import tencent_api
+from app.database import async_session_maker
 from app.models.auction_snapshot import AuctionCheckpointSnapshot
 from app.models.hithink_archive import HiThinkDailyArchive
 from app.models.market_review import MarketReviewStockDaily
@@ -125,7 +126,7 @@ class AuctionMonitorService:
         self._dates_cache: Optional[Tuple[float, List[str]]] = None
         self._universe_lock = asyncio.Lock()
 
-    async def _get_available_dates(self, db: AsyncSession) -> List[str]:
+    async def _get_available_dates(self, db: Optional[AsyncSession] = None) -> List[str]:
         now_ts = time.monotonic()
         if self._dates_cache and now_ts < self._dates_cache[0]:
             return list(self._dates_cache[1])
@@ -135,28 +136,26 @@ class AuctionMonitorService:
                 dates_set.add(d)
 
         try:
-            stmt = (
-                select(MarketReviewStockDaily.trade_date)
-                .distinct()
-                .order_by(desc(MarketReviewStockDaily.trade_date))
-                .limit(30)
-            )
-            for d in (await db.execute(stmt)).scalars().all():
-                if isinstance(d, date):
-                    dates_set.add(d.isoformat())
-        except Exception:
-            pass
+            async with async_session_maker() as session:
+                stmt = (
+                    select(MarketReviewStockDaily.trade_date)
+                    .distinct()
+                    .order_by(desc(MarketReviewStockDaily.trade_date))
+                    .limit(30)
+                )
+                for d in (await session.execute(stmt)).scalars().all():
+                    if isinstance(d, date):
+                        dates_set.add(d.isoformat())
 
-        try:
-            stmt2 = (
-                select(AuctionCheckpointSnapshot.trade_date)
-                .distinct()
-                .order_by(desc(AuctionCheckpointSnapshot.trade_date))
-                .limit(30)
-            )
-            for d in (await db.execute(stmt2)).scalars().all():
-                if d:
-                    dates_set.add(str(d))
+                stmt2 = (
+                    select(AuctionCheckpointSnapshot.trade_date)
+                    .distinct()
+                    .order_by(desc(AuctionCheckpointSnapshot.trade_date))
+                    .limit(30)
+                )
+                for d in (await session.execute(stmt2)).scalars().all():
+                    if d:
+                        dates_set.add(str(d))
         except Exception:
             pass
 
@@ -166,7 +165,7 @@ class AuctionMonitorService:
 
     async def _resolve_active_and_prev_dates(
         self,
-        db: AsyncSession,
+        db: Optional[AsyncSession],
         requested_date: Optional[str],
     ) -> Tuple[str, List[str], Optional[str], List[str]]:
         available = await self._get_available_dates(db)
@@ -180,7 +179,7 @@ class AuctionMonitorService:
 
     async def _load_review_map(
         self,
-        db: AsyncSession,
+        db: Optional[AsyncSession],
         trade_date_str: Optional[str],
     ) -> Dict[str, MarketReviewStockDaily]:
         if not trade_date_str:
@@ -189,65 +188,77 @@ class AuctionMonitorService:
             d_obj = date.fromisoformat(trade_date_str)
         except ValueError:
             return {}
-        stmt = select(MarketReviewStockDaily).where(MarketReviewStockDaily.trade_date == d_obj)
-        rows = (await db.execute(stmt)).scalars().all()
-        return {from_thscode(r.stock_code): r for r in rows}
+        try:
+            async with async_session_maker() as session:
+                stmt = select(MarketReviewStockDaily).where(MarketReviewStockDaily.trade_date == d_obj)
+                rows = (await session.execute(stmt)).scalars().all()
+                return {from_thscode(r.stock_code): r for r in rows}
+        except Exception as exc:
+            logger.debug("_load_review_map skipped ({}): {}", trade_date_str, exc)
+            return {}
 
     async def _load_stock_industry_map(
         self,
-        db: AsyncSession,
+        db: Optional[AsyncSession],
         codes: List[str],
     ) -> Dict[str, Tuple[str, str]]:
         """Map 6-digit stock_code -> (stock_name, industry) from Stock table."""
         if not codes:
             return {}
         try:
-            stmt = select(Stock.code, Stock.name, Stock.industry).where(Stock.code.in_(codes))
-            rows = (await db.execute(stmt)).all()
-            return {
-                from_thscode(r.code): (str(r.name or ""), str(r.industry or ""))
-                for r in rows
-            }
+            async with async_session_maker() as session:
+                stmt = select(Stock.code, Stock.name, Stock.industry).where(Stock.code.in_(codes))
+                rows = (await session.execute(stmt)).all()
+                return {
+                    from_thscode(r.code): (str(r.name or ""), str(r.industry or ""))
+                    for r in rows
+                }
         except Exception:
             return {}
 
     async def _load_checkpoint_rows(
         self,
-        db: AsyncSession,
+        db: Optional[AsyncSession],
         trade_date_str: str,
         direction: Optional[str] = None,
     ) -> Dict[str, Dict[str, AuctionCheckpointSnapshot]]:
-        stmt = select(AuctionCheckpointSnapshot).where(
-            AuctionCheckpointSnapshot.trade_date == trade_date_str
-        )
-        if direction:
-            stmt = stmt.where(AuctionCheckpointSnapshot.direction == direction)
-        rows = (await db.execute(stmt)).scalars().all()
-        grouped: Dict[str, Dict[str, AuctionCheckpointSnapshot]] = {}
-        for r in rows:
-            grouped.setdefault(r.stock_code, {})[r.checkpoint] = r
-        return grouped
+        try:
+            async with async_session_maker() as session:
+                stmt = select(AuctionCheckpointSnapshot).where(
+                    AuctionCheckpointSnapshot.trade_date == trade_date_str
+                )
+                if direction:
+                    stmt = stmt.where(AuctionCheckpointSnapshot.direction == direction)
+                rows = (await session.execute(stmt)).scalars().all()
+                grouped: Dict[str, Dict[str, AuctionCheckpointSnapshot]] = {}
+                for r in rows:
+                    grouped.setdefault(r.stock_code, {})[r.checkpoint] = r
+                return grouped
+        except Exception as exc:
+            logger.debug("_load_checkpoint_rows skipped ({}): {}", trade_date_str, exc)
+            return {}
 
     async def _load_lhb_items_for_date(
         self,
-        db: AsyncSession,
+        db: Optional[AsyncSession],
         active_date: str,
     ) -> Tuple[str, Dict[str, Dict[str, Any]]]:
         """Load LHB archive map for the active/latest trade date (0 upstream calls when archived)."""
         lhb_date = active_date
         raw_items: List[Dict[str, Any]] = []
         try:
-            stmt = (
-                select(HiThinkDailyArchive)
-                .where(HiThinkDailyArchive.archive_type == "lhb_all")
-                .order_by(desc(HiThinkDailyArchive.trade_date))
-                .limit(3)
-            )
-            arc_rows = (await db.execute(stmt)).scalars().all()
-            chosen = next((a for a in arc_rows if a.trade_date <= active_date), arc_rows[0] if arc_rows else None)
-            if chosen and isinstance(chosen.payload_json, dict):
-                lhb_date = chosen.trade_date
-                raw_items = list(chosen.payload_json.get("stock_items") or [])
+            async with async_session_maker() as session:
+                stmt = (
+                    select(HiThinkDailyArchive)
+                    .where(HiThinkDailyArchive.archive_type == "lhb_all")
+                    .order_by(desc(HiThinkDailyArchive.trade_date))
+                    .limit(3)
+                )
+                arc_rows = (await session.execute(stmt)).scalars().all()
+                chosen = next((a for a in arc_rows if a.trade_date <= active_date), arc_rows[0] if arc_rows else None)
+                if chosen and isinstance(chosen.payload_json, dict):
+                    lhb_date = chosen.trade_date
+                    raw_items = list(chosen.payload_json.get("stock_items") or [])
         except Exception:
             pass
 
