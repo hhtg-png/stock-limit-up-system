@@ -48,9 +48,14 @@ async def get_auction_ranking(
 @router.get("/ticks/{stock_code}", summary="获取个股 09:15-09:25 集合竞价逐笔演进曲线")
 async def get_stock_auction_ticks(
     stock_code: str,
+    trade_date: Optional[str] = Query(None, description="交易日期 YYYY-MM-DD"),
     force: bool = Query(False),
 ):
-    return await auction_monitor_service.fetch_stock_auction_ticks(stock_code, force=force)
+    return await auction_monitor_service.fetch_stock_auction_ticks(
+        stock_code,
+        trade_date=trade_date,
+        force=force,
+    )
 
 
 @router.post("/capture", summary="手动采样并归档指定竞价节点（0915/0920/0925）")

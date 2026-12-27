@@ -125,131 +125,340 @@ class AuctionMonitorService:
         self._universe_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._dates_cache: Optional[Tuple[float, List[str]]] = None
         self._tick_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        self._em_cooldown_until: float = 0.0
+        self._em_consecutive_failures: int = 0
         self._universe_lock = asyncio.Lock()
+
+    async def _load_tick_archive_from_db(self, stock_code: str, trade_date: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Load persisted 09:15-09:25 tick curve from HiThinkDailyArchive if available."""
+        try:
+            async with async_session_maker() as session:
+                stmt = select(HiThinkDailyArchive).where(
+                    HiThinkDailyArchive.archive_type == f"auction_ticks_{stock_code}"
+                )
+                if trade_date:
+                    stmt = stmt.where(HiThinkDailyArchive.trade_date == trade_date)
+                else:
+                    stmt = stmt.order_by(desc(HiThinkDailyArchive.trade_date))
+                row = (await session.execute(stmt.limit(1))).scalar_one_or_none()
+                if row and isinstance(row.payload_json, dict) and row.payload_json.get("ticks"):
+                    return dict(row.payload_json)
+        except Exception:
+            pass
+        return None
+
+    async def _save_tick_archive_to_db(self, stock_code: str, trade_date: str, payload: Dict[str, Any]) -> None:
+        """Persist fetched 09:15-09:25 tick curve so future views need 0 external calls."""
+        if not payload.get("ticks"):
+            return
+        try:
+            async with async_session_maker() as session:
+                stmt = select(HiThinkDailyArchive).where(
+                    HiThinkDailyArchive.trade_date == trade_date,
+                    HiThinkDailyArchive.archive_type == f"auction_ticks_{stock_code}",
+                )
+                existing = (await session.execute(stmt)).scalar_one_or_none()
+                if existing is None:
+                    session.add(
+                        HiThinkDailyArchive(
+                            trade_date=trade_date,
+                            archive_type=f"auction_ticks_{stock_code}",
+                            payload_json=payload,
+                            updated_at=datetime.now(),
+                        )
+                    )
+                else:
+                    existing.payload_json = payload
+                    existing.updated_at = datetime.now()
+                await session.commit()
+        except Exception as exc:
+            logger.debug("_save_tick_archive_to_db skipped ({}): {}", stock_code, exc)
+
+    async def _build_ticks_from_checkpoints_db(
+        self,
+        stock_code: str,
+        trade_date: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Fallback: build 09:15 -> 09:20 -> 09:25 evolution from persisted SQLite checkpoints."""
+        try:
+            async with async_session_maker() as session:
+                stmt = select(AuctionCheckpointSnapshot).where(
+                    AuctionCheckpointSnapshot.stock_code == stock_code
+                )
+                if trade_date:
+                    stmt = stmt.where(AuctionCheckpointSnapshot.trade_date == trade_date)
+                else:
+                    stmt = stmt.order_by(desc(AuctionCheckpointSnapshot.trade_date))
+                rows = (await session.execute(stmt)).scalars().all()
+                if not rows:
+                    return None
+                target_date = trade_date or max(r.trade_date for r in rows)
+                day_rows = {r.checkpoint: r for r in rows if r.trade_date == target_date}
+                if not day_rows:
+                    return None
+
+                time_map = {"0915": "09:15:54", "0920": "09:20:00", "0925": "09:25:00"}
+                ticks: List[Dict[str, Any]] = []
+                ckpts: Dict[str, Optional[Dict[str, Any]]] = {"0915": None, "0920": None, "0925": None}
+                stock_name = stock_code
+                pre_close: Optional[float] = None
+                for key in ("0915", "0920", "0925"):
+                    r = day_rows.get(key)
+                    if not r:
+                        continue
+                    stock_name = r.stock_name or stock_name
+                    px = float(r.auction_price or 0)
+                    pct = float(r.auction_pct) if r.auction_pct is not None else None
+                    if pre_close is None and px > 0 and pct is not None and (100.0 + pct) > 0:
+                        pre_close = round(px / (1.0 + pct / 100.0), 2)
+                    amt = float(r.auction_amount or r.seal_amount_yuan or 0)
+                    vol_hands = round(amt / (px * 100.0), 1) if px > 0 and amt > 0 else 0.0
+                    pt = {
+                        "time": time_map[key],
+                        "price": px,
+                        "pct": round(pct, 2) if pct is not None else None,
+                        "volume_hands": vol_hands,
+                        "amount_yuan": round(amt, 2),
+                    }
+                    ticks.append(pt)
+                    ckpts[key] = pt
+
+                if not ticks:
+                    return None
+                now_cn = datetime.now(CN_TZ)
+                in_live = now_cn.weekday() < 5 and now_cn.hour == 9 and 14 <= now_cn.minute <= 26
+                return {
+                    "stock_code": stock_code,
+                    "stock_name": stock_name,
+                    "trade_date": target_date,
+                    "pre_close": pre_close,
+                    "source": "checkpoints",
+                    "live_auction_window": in_live,
+                    "server_time": now_cn.strftime("%H:%M:%S"),
+                    "ticks": ticks,
+                    "checkpoints": ckpts,
+                }
+        except Exception as exc:
+            logger.debug("_build_ticks_from_checkpoints_db skipped ({}): {}", stock_code, exc)
+            return None
 
     async def fetch_stock_auction_ticks(
         self,
         stock_code: str,
         *,
+        trade_date: Optional[str] = None,
         force: bool = False,
     ) -> Dict[str, Any]:
-        """Fetch real 09:15:00-09:25:00 call-auction tick curve (Eastmoney details/get pos=0)."""
+        """Fetch real 09:15:00-09:25:00 call-auction tick curve with SQLite archive + checkpoint fallback."""
         six = from_thscode(stock_code)
         if len(six) != 6:
-            return {"stock_code": six, "ticks": [], "checkpoints": {}}
+            return {"stock_code": six, "ticks": [], "checkpoints": {}, "source": "none"}
+
+        now_cn = datetime.now(CN_TZ)
+        in_live_auction = now_cn.weekday() < 5 and now_cn.hour == 9 and 14 <= now_cn.minute <= 26
+        cache_key = f"{six}:{trade_date or 'latest'}"
 
         now_ts = time.monotonic()
-        if not force and six in self._tick_cache:
-            exp, cached = self._tick_cache[six]
+        if not force and cache_key in self._tick_cache:
+            exp, cached = self._tick_cache[cache_key]
             if now_ts < exp:
                 return cached
 
-        import json as _json
-        import urllib.request
+        # 1. Check persisted full-tick archive in SQLite first (unless actively live-refreshing)
+        if not (force and in_live_auction):
+            archived = await self._load_tick_archive_from_db(six, trade_date=trade_date)
+            if archived:
+                archived["live_auction_window"] = in_live_auction
+                archived["server_time"] = now_cn.strftime("%H:%M:%S")
+                archived.setdefault("source", "archive")
+                self._tick_cache[cache_key] = (now_ts + 1800, archived)
+                return archived
 
-        prefix = "1" if six.startswith(("6", "9")) else "0"
-        url = (
-            "https://push2.eastmoney.com/api/qt/stock/details/get"
-            f"?fields1=f1,f2,f3,f4&fields2=f51,f52,f53,f54,f55&pos=0&secid={prefix}.{six}"
-        )
+        # 2. If requesting a non-latest historical date, resolve directly from SQLite checkpoints
+        available_dates = await self._get_available_dates()
+        latest_date = available_dates[0] if available_dates else today_cn().isoformat()
+        if trade_date and trade_date != latest_date:
+            ckpt_res = await self._build_ticks_from_checkpoints_db(six, trade_date=trade_date)
+            if ckpt_res:
+                return ckpt_res
+            return {
+                "stock_code": six,
+                "trade_date": trade_date,
+                "live_auction_window": in_live_auction,
+                "server_time": now_cn.strftime("%H:%M:%S"),
+                "source": "none",
+                "ticks": [],
+                "checkpoints": {},
+            }
 
-        def _sync_get() -> Dict[str, Any]:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                return _json.loads(resp.read().decode("utf-8"))
+        # 3. Try live Eastmoney details/get (respecting cooldown circuit-breaker)
+        payload: Optional[Dict[str, Any]] = None
+        if now_ts >= self._em_cooldown_until:
+            import json as _json
+            import urllib.request
 
-        try:
-            payload = await asyncio.to_thread(_sync_get)
-        except Exception as exc:
-            logger.debug("fetch_stock_auction_ticks failed ({}): {}", six, exc)
-            return {"stock_code": six, "ticks": [], "checkpoints": {}}
+            prefix = "1" if six.startswith(("6", "9")) else "0"
+            url = (
+                "https://push2.eastmoney.com/api/qt/stock/details/get"
+                f"?fields1=f1,f2,f3,f4&fields2=f51,f52,f53,f54,f55&pos=0&secid={prefix}.{six}"
+            )
 
-        data = payload.get("data") or {}
-        pre_close = float(data.get("prePrice") or 0)
-        stock_name = str(data.get("name") or six)
-        raw_details = data.get("details") or []
+            def _sync_get() -> Dict[str, Any]:
+                req = urllib.request.Request(
+                    url,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+                        "Referer": "https://quote.eastmoney.com/",
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    return _json.loads(resp.read().decode("utf-8"))
 
-        ticks: List[Dict[str, Any]] = []
-        for entry in raw_details:
-            parts = str(entry).split(",")
-            if len(parts) < 3:
-                continue
-            tm = parts[0]
-            if tm > "09:25:59":
-                break
             try:
-                px = float(parts[1])
-                vol_hands = float(parts[2])
-            except (TypeError, ValueError):
-                continue
-            amt_yuan = round(px * vol_hands * 100.0, 2)
-            pct = round(((px - pre_close) / pre_close) * 100.0, 2) if pre_close > 0 else None
-            ticks.append({
-                "time": tm,
-                "price": px,
-                "pct": pct,
-                "volume_hands": vol_hands,
-                "amount_yuan": amt_yuan,
-            })
+                payload = await asyncio.to_thread(_sync_get)
+                self._em_consecutive_failures = 0
+            except Exception as exc:
+                self._em_consecutive_failures += 1
+                if self._em_consecutive_failures >= 3:
+                    self._em_cooldown_until = time.monotonic() + 120
+                logger.debug("fetch_stock_auction_ticks upstream failed ({}): {}", six, exc)
 
-        def _pick_node(start_t: str, end_t: str, prefer_last: bool = True) -> Optional[Dict[str, Any]]:
-            matches = [t for t in ticks if start_t <= t["time"] <= end_t]
-            if not matches:
-                return None
-            return matches[-1] if prefer_last else matches[0]
+        if payload:
+            data = payload.get("data") or {}
+            pre_close = float(data.get("prePrice") or 0)
+            stock_name = str(data.get("name") or six)
+            raw_details = data.get("details") or []
 
-        t0915 = _pick_node("09:15:00", "09:15:59", prefer_last=True) or _pick_node("09:15:00", "09:16:30", prefer_last=False)
-        t0920 = _pick_node("09:19:50", "09:20:20", prefer_last=False) or _pick_node("09:19:30", "09:20:59", prefer_last=True)
-        t0925 = _pick_node("09:24:50", "09:25:30", prefer_last=True) or (ticks[-1] if ticks else None)
+            ticks: List[Dict[str, Any]] = []
+            for entry in raw_details:
+                parts = str(entry).split(",")
+                if len(parts) < 3:
+                    continue
+                tm = parts[0]
+                if tm > "09:25:59":
+                    break
+                try:
+                    px = float(parts[1])
+                    vol_hands = float(parts[2])
+                except (TypeError, ValueError):
+                    continue
+                amt_yuan = round(px * vol_hands * 100.0, 2)
+                pct = round(((px - pre_close) / pre_close) * 100.0, 2) if pre_close > 0 else None
+                ticks.append({
+                    "time": tm,
+                    "price": px,
+                    "pct": pct,
+                    "volume_hands": vol_hands,
+                    "amount_yuan": amt_yuan,
+                })
 
-        result = {
+            if ticks:
+                def _pick_node(start_t: str, end_t: str, prefer_last: bool = True) -> Optional[Dict[str, Any]]:
+                    matches = [t for t in ticks if start_t <= t["time"] <= end_t]
+                    if not matches:
+                        return None
+                    return matches[-1] if prefer_last else matches[0]
+
+                t0915 = _pick_node("09:15:00", "09:15:59", prefer_last=True) or _pick_node("09:15:00", "09:16:30", prefer_last=False)
+                t0920 = _pick_node("09:19:50", "09:20:20", prefer_last=False) or _pick_node("09:19:30", "09:20:59", prefer_last=True)
+                t0925 = _pick_node("09:24:50", "09:25:30", prefer_last=True) or ticks[-1]
+
+                result = {
+                    "stock_code": six,
+                    "stock_name": stock_name,
+                    "trade_date": latest_date,
+                    "pre_close": pre_close if pre_close > 0 else None,
+                    "source": "realtime_ticks",
+                    "live_auction_window": in_live_auction,
+                    "server_time": now_cn.strftime("%H:%M:%S"),
+                    "ticks": ticks,
+                    "checkpoints": {
+                        "0915": t0915,
+                        "0920": t0920,
+                        "0925": t0925,
+                    },
+                }
+                ttl = 5 if in_live_auction else 1800
+                self._tick_cache[cache_key] = (time.monotonic() + ttl, result)
+                if not in_live_auction:
+                    await self._save_tick_archive_to_db(six, latest_date, result)
+                return result
+
+        # 4. Bulletproof fallback: synthesize 09:15 -> 09:20 -> 09:25 from SQLite checkpoints
+        ckpt_res = await self._build_ticks_from_checkpoints_db(six, trade_date=trade_date or latest_date)
+        if ckpt_res:
+            self._tick_cache[cache_key] = (time.monotonic() + 60, ckpt_res)
+            return ckpt_res
+
+        # 5. Final fallback: single 09:25 node from HiThink auction snapshot if configured
+        if hithink_finance_service.is_configured():
+            try:
+                snaps = await hithink_finance_service.get_auction_snapshots_batch([six], stage="final", force=False)
+                snap = snaps.get(six)
+                if snap and snap.get("auction_price") is not None:
+                    px = float(snap["auction_price"])
+                    pct = round(float(snap["auction_pct"]), 2) if snap.get("auction_pct") is not None else None
+                    amt = float(snap.get("auction_amount") or 0)
+                    pt25 = {
+                        "time": "09:25:00",
+                        "price": px,
+                        "pct": pct,
+                        "volume_hands": round(amt / (px * 100.0), 1) if px > 0 and amt > 0 else 0.0,
+                        "amount_yuan": round(amt, 2),
+                    }
+                    pre_close = round(px / (1.0 + pct / 100.0), 2) if (px > 0 and pct is not None and 100 + pct > 0) else None
+                    return {
+                        "stock_code": six,
+                        "stock_name": str(snap.get("name") or six),
+                        "trade_date": latest_date,
+                        "pre_close": pre_close,
+                        "source": "hithink_snapshot",
+                        "live_auction_window": in_live_auction,
+                        "server_time": now_cn.strftime("%H:%M:%S"),
+                        "ticks": [pt25],
+                        "checkpoints": {"0915": None, "0920": None, "0925": pt25},
+                    }
+            except Exception:
+                pass
+
+        return {
             "stock_code": six,
-            "stock_name": stock_name,
-            "pre_close": pre_close if pre_close > 0 else None,
-            "ticks": ticks,
-            "checkpoints": {
-                "0915": t0915,
-                "0920": t0920,
-                "0925": t0925,
-            },
+            "trade_date": trade_date or latest_date,
+            "live_auction_window": in_live_auction,
+            "server_time": now_cn.strftime("%H:%M:%S"),
+            "source": "none",
+            "ticks": [],
+            "checkpoints": {},
         }
-        # Short TTL (5s) during active call-auction 09:14-09:26 CN time, longer TTL (30m) afterwards
-        now_cn = datetime.now(CN_TZ)
-        in_live_auction = now_cn.weekday() < 5 and now_cn.hour == 9 and 14 <= now_cn.minute <= 26
-        result["live_auction_window"] = in_live_auction
-        result["server_time"] = now_cn.strftime("%H:%M:%S")
-        ttl = 5 if in_live_auction else 1800
-        self._tick_cache[six] = (time.monotonic() + ttl, result)
-        return result
 
     async def _enrich_rows_with_live_ticks(
         self,
         rows: List[Dict[str, Any]],
         *,
-        limit: int = 24,
+        limit: int = 12,
         force: bool = False,
     ) -> None:
-        """Populate real 09:15 / 09:20 / 09:25 auction evolution on top rows concurrently."""
-        targets = [r for r in rows[:limit] if r.get("seal_0915") is None or r.get("seal_0920") is None or force]
+        """Gently populate missing 09:15 / 09:20 / 09:25 nodes without triggering upstream rate-limits."""
+        targets = [r for r in rows[:limit] if r.get("seal_0915") is None or r.get("seal_0920") is None]
         if not targets:
             return
-        sem = asyncio.Semaphore(8)
+        sem = asyncio.Semaphore(2)
 
         async def _one(row: Dict[str, Any]):
             async with sem:
-                info = await self.fetch_stock_auction_ticks(row["stock_code"], force=force)
+                info = await self.fetch_stock_auction_ticks(row["stock_code"], force=False)
+                await asyncio.sleep(0.15)
             ckpts = info.get("checkpoints") or {}
             c15 = ckpts.get("0915")
             c20 = ckpts.get("0920")
             c25 = ckpts.get("0925")
-            if c15 and (row.get("seal_0915") is None or force):
+            if c15 and row.get("seal_0915") is None:
                 row["seal_0915"] = c15.get("amount_yuan")
                 row["pct_0915"] = c15.get("pct")
-            if c20 and (row.get("seal_0920") is None or force):
+            if c20 and row.get("seal_0920") is None:
                 row["seal_0920"] = c20.get("amount_yuan")
                 row["pct_0920"] = c20.get("pct")
-            if c25 and (row.get("seal_0925") is None or force):
-                # Keep HiThink unmatched seal if it is larger than matched amount (one-word sealing order)
+            if c25 and row.get("seal_0925") is None:
                 matched_25 = float(c25.get("amount_yuan") or 0)
                 cur_25 = float(row.get("seal_0925") or 0)
                 row["seal_0925"] = max(cur_25, matched_25) if cur_25 > 0 else matched_25
@@ -1228,11 +1437,12 @@ class AuctionMonitorService:
                 seen_codes.add(c)
                 selected.append(("down", r))
 
-        sem = asyncio.Semaphore(8)
+        sem = asyncio.Semaphore(2)
 
         async def _fetch_one(direction: str, row: Dict[str, Any]):
             async with sem:
-                info = await self.fetch_stock_auction_ticks(row["stock_code"], force=True)
+                info = await self.fetch_stock_auction_ticks(row["stock_code"], trade_date=active_date, force=False)
+                await asyncio.sleep(0.25)
             return direction, row, info
 
         fetched = await asyncio.gather(*[_fetch_one(d, r) for d, r in selected], return_exceptions=True)

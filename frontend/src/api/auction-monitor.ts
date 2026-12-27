@@ -79,7 +79,9 @@ export interface AuctionTickPoint {
 export interface AuctionTicksResponse {
   stock_code: string
   stock_name?: string
+  trade_date?: string
   pre_close?: number | null
+  source?: 'realtime_ticks' | 'archive' | 'checkpoints' | 'hithink_snapshot' | 'none'
   live_auction_window?: boolean
   server_time?: string
   ticks: AuctionTickPoint[]
@@ -156,10 +158,13 @@ export async function captureAuctionCheckpoint(params?: {
 
 export async function getStockAuctionTicks(
   stockCode: string,
-  force = false
+  options?: { trade_date?: string; force?: boolean }
 ): Promise<AuctionTicksResponse> {
   const { data } = await api.get(`/auction-monitor/ticks/${stockCode}`, {
-    params: { force }
+    params: {
+      trade_date: options?.trade_date || undefined,
+      force: Boolean(options?.force)
+    }
   })
   return data
 }

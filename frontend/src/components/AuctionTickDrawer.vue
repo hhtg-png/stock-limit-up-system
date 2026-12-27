@@ -12,8 +12,14 @@
           <el-tag v-if="tickData?.live_auction_window" size="small" type="danger" effect="dark">
             09:15-09:25 实时演进中 (5秒刷新)
           </el-tag>
-          <el-tag v-else size="small" type="info" effect="plain">
-            最近交易日 09:15-09:25 逐笔回放
+          <el-tag v-else-if="tickData?.source === 'checkpoints'" size="small" type="warning" effect="light">
+            {{ tickData?.trade_date || '' }} 09:15/20/25 三节点演进
+          </el-tag>
+          <el-tag v-else-if="tickData?.source === 'hithink_snapshot'" size="small" type="info" effect="light">
+            {{ tickData?.trade_date || '' }} 09:25 竞价定格
+          </el-tag>
+          <el-tag v-else size="small" type="success" effect="light">
+            {{ tickData?.trade_date || '最近交易日' }} 09:15-09:25 逐笔回放
           </el-tag>
           <span v-if="tickData?.pre_close" class="pre-close">
             昨收 ¥{{ tickData.pre_close.toFixed(2) }}
@@ -147,6 +153,7 @@ const props = defineProps<{
   modelValue: boolean
   stockCode: string
   stockName?: string
+  tradeDate?: string
 }>()
 
 const emit = defineEmits<{
@@ -310,7 +317,10 @@ async function loadTicks(force = false) {
   if (!props.stockCode) return
   loading.value = true
   try {
-    tickData.value = await getStockAuctionTicks(props.stockCode, force)
+    tickData.value = await getStockAuctionTicks(props.stockCode, {
+      trade_date: props.tradeDate || undefined,
+      force
+    })
     await nextTick()
     renderChart()
     stopPoll()
@@ -330,7 +340,7 @@ function goStockDetail() {
 }
 
 watch(
-  () => [props.modelValue, props.stockCode],
+  () => [props.modelValue, props.stockCode, props.tradeDate],
   ([visible, code]) => {
     stopPoll()
     if (visible && code) {

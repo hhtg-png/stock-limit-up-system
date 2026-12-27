@@ -142,7 +142,7 @@
                     type="button"
                     class="curve-btn"
                     title="查看 09:15-09:25 实时逐笔竞价曲线"
-                    @click.stop="openTickDrawer(item.stock_code, item.stock_name)"
+                    @click.stop="openTickDrawer(item.stock_code, item.stock_name, zone.trade_date)"
                   >
                     曲线
                   </button>
@@ -224,7 +224,7 @@
                     type="button"
                     class="curve-btn"
                     title="查看 09:15-09:25 实时逐笔竞价曲线"
-                    @click.stop="openTickDrawer(item.stock_code, item.stock_name)"
+                    @click.stop="openTickDrawer(item.stock_code, item.stock_name, greenZone.trade_date)"
                   >
                     曲线
                   </button>
@@ -343,7 +343,7 @@
                       type="button"
                       class="curve-btn is-inline"
                       title="查看 09:15-09:25 逐笔竞价曲线"
-                      @click.stop="openTickDrawer(row.stock_code, row.stock_name)"
+                      @click.stop="openTickDrawer(row.stock_code, row.stock_name, selectedDate || undefined)"
                     >
                       曲线
                     </button>
@@ -430,6 +430,7 @@
       v-model="tickDrawerVisible"
       :stock-code="tickDrawerCode"
       :stock-name="tickDrawerName"
+      :trade-date="tickDrawerDate"
     />
   </div>
 </template>
@@ -480,6 +481,7 @@ let userToggledAutoRefresh = false
 const tickDrawerVisible = ref(false)
 const tickDrawerCode = ref('')
 const tickDrawerName = ref('')
+const tickDrawerDate = ref<string | undefined>(undefined)
 
 const displayedRedZones = computed(() =>
   zoneLayoutMode.value === 'compact' ? redZones.value.slice(0, 1) : redZones.value
@@ -599,9 +601,10 @@ function openLhbDrawer(row: AuctionRankingRow) {
   lhbDrawerVisible.value = true
 }
 
-function openTickDrawer(code: string, name?: string) {
+function openTickDrawer(code: string, name?: string, tradeDate?: string) {
   tickDrawerCode.value = code
   tickDrawerName.value = name || code
+  tickDrawerDate.value = tradeDate || selectedDate.value || undefined
   tickDrawerVisible.value = true
 }
 
@@ -989,12 +992,12 @@ onBeforeUnmount(() => {
 /* True side-by-side cockpit on desktop >= 1024px */
 .workbench {
   display: grid;
-  grid-template-columns: minmax(390px, 0.94fr) minmax(540px, 1.38fr);
+  grid-template-columns: minmax(430px, 0.96fr) minmax(540px, 1.38fr);
   gap: 8px;
   align-items: start;
 
   &.mode-three-day {
-    grid-template-columns: minmax(630px, 1.42fr) minmax(440px, 1fr);
+    grid-template-columns: minmax(860px, 1.48fr) minmax(560px, 1fr);
   }
 }
 
@@ -1005,14 +1008,14 @@ onBeforeUnmount(() => {
 
 .zones-grid {
   display: grid;
-  gap: 6px;
+  gap: 8px;
 
   &.grid-2 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(210px, 1fr));
   }
 
   &.grid-4 {
-    grid-template-columns: repeat(4, minmax(150px, 1fr));
+    grid-template-columns: repeat(4, minmax(215px, 1fr));
   }
 }
 
@@ -1043,8 +1046,10 @@ onBeforeUnmount(() => {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 6px;
     font-size: 12.5px;
     font-weight: 700;
+    white-space: nowrap;
   }
 
   .live-pill {
@@ -1052,6 +1057,8 @@ onBeforeUnmount(() => {
     padding: 1px 6px;
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.22);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .day-head-kpi {
@@ -1186,8 +1193,13 @@ onBeforeUnmount(() => {
 
   .zone-row-metrics {
     display: grid;
-    font-size: 10.5px;
+    gap: 4px;
+    font-size: 11px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+
+    span {
+      white-space: nowrap;
+    }
 
     &.cols-4 {
       grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1473,15 +1485,30 @@ onBeforeUnmount(() => {
   color: var(--text-muted);
 }
 
-@media (max-width: 1180px) {
-  .workbench,
+/* Below 1680px, stack 4-column 3-day comparison on top (full width, ~290px/col) and 10-tab ranking below (full width) */
+@media (max-width: 1680px) {
   .workbench.mode-three-day {
     grid-template-columns: 1fr;
   }
 
-  .day-column {
+  .workbench.mode-three-day .day-column {
     height: 430px;
-    min-height: 380px;
+    min-height: 390px;
+  }
+}
+
+@media (max-width: 1180px) {
+  .workbench {
+    grid-template-columns: 1fr;
+  }
+
+  .day-column {
+    height: 420px;
+    min-height: 360px;
+  }
+
+  .zones-grid.grid-4 {
+    grid-template-columns: repeat(2, minmax(220px, 1fr));
   }
 }
 
