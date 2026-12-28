@@ -826,15 +826,26 @@ onBeforeUnmount(() => {
 .auction-page {
   --bg-page: #f0f2f5;
   --bg-card: #ffffff;
-  --bg-subtle: #f8fafc;
-  --border-color: #e5eaf3;
-  --text-main: #111827;
-  --text-muted: #64748b;
+  --bg-subtle: #f4f6fa;
+  --border-color: #e2e8f0;
+  --text-main: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #526071;
+  --tag-fg: #475569;
   --row-hover: #f1f5f9;
-  --badge-red-bg: #fef2f2;
-  --badge-red-fg: #dc2626;
-  --badge-green-bg: #ecfdf5;
-  --badge-green-fg: #059669;
+  --badge-red-bg: #fee2e2;
+  --badge-red-fg: #b91c1c;
+  --badge-green-bg: #d1fae5;
+  --badge-green-fg: #047857;
+  --color-up: #d92d20;
+  --color-down: #047857;
+  --color-seal: #b45309;
+  --color-seal-strong: #c81e1e;
+  --color-seal-green: #047857;
+  --color-accent: #1d4ed8;
+  --color-warn-bg: #fef3c7;
+  --color-warn-fg: #b45309;
+  --color-withdraw: #64748b;
 
   display: flex;
   flex-direction: column;
@@ -842,17 +853,28 @@ onBeforeUnmount(() => {
   color: var(--text-main);
 
   &.theme-dark {
-    --bg-page: #0b1220;
-    --bg-card: #121c2e;
-    --bg-subtle: #18253d;
-    --border-color: #243554;
-    --text-main: #e2e8f0;
-    --text-muted: #94a3b8;
-    --row-hover: #1c2c47;
-    --badge-red-bg: rgba(239, 68, 68, 0.18);
+    --bg-page: #0a101d;
+    --bg-card: #111b2e;
+    --bg-subtle: #18253e;
+    --border-color: #243656;
+    --text-main: #f8fafc;
+    --text-secondary: #e2e8f0;
+    --text-muted: #9fb0c8;
+    --tag-fg: #cbd5e1;
+    --row-hover: #1b2c49;
+    --badge-red-bg: rgba(248, 113, 113, 0.22);
     --badge-red-fg: #fca5a5;
-    --badge-green-bg: rgba(16, 185, 129, 0.18);
+    --badge-green-bg: rgba(52, 211, 153, 0.2);
     --badge-green-fg: #6ee7b7;
+    --color-up: #ff5c5c;
+    --color-down: #34d399;
+    --color-seal: #fbbf24;
+    --color-seal-strong: #ff6b6b;
+    --color-seal-green: #34d399;
+    --color-accent: #60a5fa;
+    --color-warn-bg: rgba(251, 191, 36, 0.22);
+    --color-warn-fg: #fde047;
+    --color-withdraw: #94a3b8;
 
     background: var(--bg-page);
     padding: 10px;
@@ -974,7 +996,7 @@ onBeforeUnmount(() => {
     flex-shrink: 0;
     font-size: 12px;
     font-weight: 700;
-    color: #d97706;
+    color: var(--color-seal);
   }
 
   .bench-items {
@@ -1057,11 +1079,11 @@ onBeforeUnmount(() => {
   color: #fff;
 
   &.head-red {
-    background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
+    background: linear-gradient(135deg, #c81e1e 0%, #991b1b 100%);
   }
 
   &.head-green {
-    background: linear-gradient(135deg, #0d9488 0%, #047857 100%);
+    background: linear-gradient(135deg, #0f766e 0%, #065f46 100%);
   }
 
   .day-head-date {
@@ -1069,13 +1091,13 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: space-between;
     gap: 6px;
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 700;
     white-space: nowrap;
   }
 
   .live-pill {
-    font-size: 10px;
+    font-size: 10.5px;
     padding: 1px 6px;
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.22);
@@ -1086,16 +1108,22 @@ onBeforeUnmount(() => {
   .day-head-kpi {
     margin-top: 2px;
     font-size: 11.5px;
-    opacity: 0.95;
+    color: rgba(255, 255, 255, 0.92);
+
+    strong {
+      color: #fef08a;
+      font-weight: 700;
+    }
   }
 
   .day-head-cols {
     margin-top: 5px;
     padding-top: 4px;
-    border-top: 1px solid rgba(255, 255, 255, 0.22);
+    border-top: 1px solid rgba(255, 255, 255, 0.24);
     display: grid;
     font-size: 11px;
-    opacity: 0.88;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.92);
 
     &.cols-4 {
       grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1149,8 +1177,9 @@ onBeforeUnmount(() => {
   }
 
   .st-name {
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 700;
+    color: var(--text-main);
     flex-shrink: 0;
   }
 
@@ -1159,7 +1188,7 @@ onBeforeUnmount(() => {
     padding: 0 4px;
     border-radius: 3px;
     background: var(--bg-subtle);
-    color: var(--text-muted);
+    color: var(--tag-fg);
     border: 1px solid var(--border-color);
     white-space: nowrap;
     overflow: hidden;
@@ -1170,7 +1199,7 @@ onBeforeUnmount(() => {
     font-size: 10px;
     padding: 0 4px;
     border-radius: 3px;
-    font-weight: 600;
+    font-weight: 700;
     flex-shrink: 0;
 
     &.is-red-tag {
@@ -1186,11 +1215,11 @@ onBeforeUnmount(() => {
 
   .mini-warn {
     font-size: 10px;
-    padding: 0 3px;
+    padding: 0 4px;
     border-radius: 3px;
-    background: rgba(245, 158, 11, 0.22);
-    color: #d97706;
-    font-weight: 600;
+    background: var(--color-warn-bg);
+    color: var(--color-warn-fg);
+    font-weight: 700;
     flex-shrink: 0;
   }
 
@@ -1199,16 +1228,17 @@ onBeforeUnmount(() => {
     flex-shrink: 0;
     border: 1px solid var(--border-color);
     background: var(--bg-subtle);
-    color: #2563eb;
+    color: var(--color-accent);
     border-radius: 3px;
-    padding: 0 4px;
-    font-size: 10px;
-    line-height: 16px;
+    padding: 0 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 17px;
     cursor: pointer;
 
     &:hover {
-      background: #2563eb;
-      border-color: #2563eb;
+      background: var(--color-accent);
+      border-color: var(--color-accent);
       color: #fff;
     }
   }
@@ -1216,7 +1246,9 @@ onBeforeUnmount(() => {
   .zone-row-metrics {
     display: grid;
     gap: 4px;
-    font-size: 11px;
+    font-size: 11.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 
     span {
@@ -1232,21 +1264,21 @@ onBeforeUnmount(() => {
     }
 
     .m-seal {
-      color: #d97706;
+      color: var(--color-seal);
 
       &.m-strong {
         font-weight: 700;
-        color: #dc2626;
+        color: var(--color-seal-strong);
       }
 
       &.is-withdraw {
-        color: var(--text-muted);
-        text-decoration: line-through;
+        color: var(--color-withdraw);
+        font-weight: 500;
       }
     }
 
     .m-seal-green {
-      color: #059669;
+      color: var(--color-seal-green);
 
       &.m-strong {
         font-weight: 700;
@@ -1381,22 +1413,24 @@ onBeforeUnmount(() => {
     }
 
     .warn-mini {
-      color: #d97706;
+      color: var(--color-seal);
+      font-weight: 600;
     }
 
     .curve-btn.is-inline {
       border: 1px solid var(--border-color);
       background: var(--bg-subtle);
-      color: #2563eb;
+      color: var(--color-accent);
       border-radius: 3px;
-      padding: 0 4px;
-      font-size: 10px;
-      line-height: 15px;
+      padding: 0 5px;
+      font-size: 10.5px;
+      font-weight: 600;
+      line-height: 16px;
       cursor: pointer;
 
       &:hover {
-        background: #2563eb;
-        border-color: #2563eb;
+        background: var(--color-accent);
+        border-color: var(--color-accent);
         color: #fff;
       }
     }
@@ -1409,31 +1443,31 @@ onBeforeUnmount(() => {
   gap: 5px;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
   background: var(--bg-subtle);
   border: 1px solid var(--border-color);
-  color: var(--text-muted);
+  color: var(--text-secondary);
 
   &.is-live {
-    background: rgba(220, 38, 38, 0.14);
+    background: var(--badge-red-bg);
     border-color: rgba(220, 38, 38, 0.35);
-    color: #dc2626;
+    color: var(--color-up);
   }
 
   .pulse-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: #dc2626;
+    background: var(--color-up);
     display: inline-block;
     animation: livePulse 1.3s infinite;
   }
 
   .sync-ts {
     font-style: normal;
-    font-weight: 500;
-    opacity: 0.8;
+    font-weight: 600;
+    color: var(--text-muted);
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 }
@@ -1444,9 +1478,9 @@ onBeforeUnmount(() => {
   gap: 4px;
 
   .countdown-tag {
-    font-size: 11px;
+    font-size: 11.5px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    color: #2563eb;
+    color: var(--color-accent);
     font-weight: 700;
     min-width: 22px;
   }
@@ -1479,13 +1513,13 @@ onBeforeUnmount(() => {
 }
 
 .concept-str {
-  font-size: 11.5px;
-  color: var(--text-muted);
+  font-size: 12px;
+  color: var(--tag-fg);
 }
 
 .star-btn {
   font-size: 13px;
-  color: #94a3b8;
+  color: var(--text-muted);
   cursor: pointer;
   flex-shrink: 0;
 
@@ -1496,18 +1530,18 @@ onBeforeUnmount(() => {
 }
 
 .is-up {
-  color: #dc2626;
-  font-weight: 600;
+  color: var(--color-up);
+  font-weight: 700;
 }
 
 .is-down {
-  color: #059669;
-  font-weight: 600;
+  color: var(--color-down);
+  font-weight: 700;
 }
 
 .is-amber {
-  color: #d97706;
-  font-weight: 600;
+  color: var(--color-seal);
+  font-weight: 700;
 }
 
 .muted {
