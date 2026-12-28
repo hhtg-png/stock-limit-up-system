@@ -392,13 +392,38 @@ class HiThinkFinanceService:
     ) -> Dict[str, Any]:
         if board_type not in ("all", "org", "hot_money"):
             raise HiThinkFinanceError("board_type 仅支持 all / org / hot_money", status_code=400)
-        res = await self._request(
-            "/api/a-share/special-data/dragon-tiger-list",
-            {"board_type": board_type, "date": trade_date},
-            trade_date=trade_date,
-            archive_type=f"lhb_{board_type}",
-            force=force,
-        )
+
+        now_cn = datetime.now(CN_TZ)
+        today_str = today_cn().isoformat()
+        in_release_window = now_cn.weekday() < 5 and 16 <= now_cn.hour < 18
+        ttl_override = 120 if (in_release_window and (not trade_date or trade_date == today_str)) else None
+
+        res: Optional[Dict[str, Any]] = None
+        # After 16:00 on trading days, HiThink's default date=None lags behind explicit date=today while batches roll out
+        if not trade_date and now_cn.weekday() < 5 and now_cn.hour >= 16:
+            try:
+                today_res = await self._request(
+                    "/api/a-share/special-data/dragon-tiger-list",
+                    {"board_type": board_type, "date": today_str},
+                    trade_date=today_str,
+                    archive_type=f"lhb_{board_type}",
+                    ttl_override=ttl_override,
+                    force=force,
+                )
+                if (today_res.get("data") or {}).get("stock_items"):
+                    res = today_res
+            except HiThinkFinanceError:
+                pass
+
+        if res is None:
+            res = await self._request(
+                "/api/a-share/special-data/dragon-tiger-list",
+                {"board_type": board_type, "date": trade_date},
+                trade_date=trade_date,
+                archive_type=f"lhb_{board_type}",
+                ttl_override=ttl_override,
+                force=force,
+            )
         data = res.get("data") or {}
         stock_items = data.get("stock_items") or []
         resolved_date = str(data.get("trade_date") or trade_date or "")
