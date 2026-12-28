@@ -127,7 +127,7 @@
           class="dt-table"
           @row-click="openSeatDrawer"
         >
-          <el-table-column label="代码 / 名称" min-width="210" fixed>
+          <el-table-column label="代码 / 名称" min-width="228" fixed>
             <template #default="{ row }">
               <div class="stock-cell">
                 <el-icon
@@ -138,18 +138,33 @@
                   <StarFilled v-if="watchlistStore.has(row.ticker)" />
                   <Star v-else />
                 </el-icon>
-                <a class="code-link" @click.stop="goStock(row.ticker)">{{ row.ticker }}</a>
-                <span class="stock-name">{{ row.name }}</span>
-                <el-tag v-if="row.range_days === 3" size="small" type="warning" effect="plain">3日</el-tag>
-                <el-tag
-                  v-for="hint in row.chip_hints || []"
-                  :key="hint"
-                  size="small"
-                  :type="hint.includes('共振') ? 'danger' : 'warning'"
-                  effect="light"
-                >
-                  {{ hint }}
-                </el-tag>
+                <div class="stock-cell-main">
+                  <div class="stock-title-row">
+                    <span class="stock-name">{{ row.name }}</span>
+                    <a class="code-link" @click.stop="goStock(row.ticker)">{{ row.ticker }}</a>
+                    <el-tag
+                      v-if="row.range_days === 3"
+                      size="small"
+                      type="warning"
+                      effect="plain"
+                      class="mini-tag"
+                    >
+                      3日
+                    </el-tag>
+                  </div>
+                  <div v-if="row.chip_hints && row.chip_hints.length" class="stock-tags-row">
+                    <el-tag
+                      v-for="hint in row.chip_hints"
+                      :key="hint"
+                      size="small"
+                      :type="hint.includes('共振') ? 'danger' : 'warning'"
+                      effect="light"
+                      class="mini-tag"
+                    >
+                      {{ hint }}
+                    </el-tag>
+                  </div>
+                </div>
               </div>
             </template>
           </el-table-column>
@@ -1025,18 +1040,55 @@ onUnmounted(() => {
 .dt-table {
   width: 100%;
   cursor: pointer;
+
+  :deep(.cell) {
+    font-variant-numeric: tabular-nums;
+  }
 }
 
 .stock-cell {
-  display: inline-flex;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+.stock-cell-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.stock-title-row {
+  display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  line-height: 20px;
+}
+
+.stock-tags-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.mini-tag {
+  height: 18px;
+  line-height: 16px;
+  padding: 0 5px;
+  font-size: 11px;
 }
 
 .star-btn {
   font-size: 14px;
   color: #cbd5e1;
   cursor: pointer;
+  margin-top: 3px;
+  flex-shrink: 0;
 
   &.starred,
   &:hover {
@@ -1046,8 +1098,11 @@ onUnmounted(() => {
 
 .code-link {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: #1677ff;
+  font-size: 12px;
+  color: #2563eb;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 
   &:hover {
     text-decoration: underline;
@@ -1055,8 +1110,11 @@ onUnmounted(() => {
 }
 
 .stock-name {
-  font-weight: 600;
-  color: #111827;
+  font-weight: 700;
+  font-size: 13px;
+  color: #0f172a;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .hot-money-grid {
@@ -1282,17 +1340,17 @@ onUnmounted(() => {
 }
 
 .is-up {
-  color: #ef4444;
+  color: #d92d20;
   font-weight: 600;
 }
 
 .is-down {
-  color: #10b981;
+  color: #047857;
   font-weight: 600;
 }
 
 .is-warn {
-  color: #d97706;
+  color: #b45309;
   font-weight: 600;
 }
 
