@@ -134,14 +134,7 @@
                   </el-icon>
                   <span class="st-name">{{ item.stock_name }}</span>
                   <span v-if="item.board_label" class="mini-board is-red-tag">{{ item.board_label }}</span>
-                  <span
-                    v-for="c in (item.concepts || []).slice(0, 1)"
-                    :key="c"
-                    class="mini-gn"
-                  >
-                    {{ c }}
-                  </span>
-                  <span v-if="item.withdraw_warning" class="mini-warn">撤</span>
+                  <span v-if="item.withdraw_warning" class="mini-warn" title="09:20 封单较 09:15 萎缩超 50%">撤单</span>
                   <button
                     type="button"
                     class="curve-btn"
@@ -152,12 +145,37 @@
                   </button>
                 </div>
 
+                <div v-if="item.concepts && item.concepts.length > 0" class="zone-row-concepts">
+                  <span
+                    v-for="c in item.concepts.slice(0, 2)"
+                    :key="c"
+                    class="mini-gn"
+                    :title="c"
+                  >
+                    {{ c }}
+                  </span>
+                </div>
+
                 <div v-if="zone.has_checkpoints" class="zone-row-metrics cols-4">
                   <span class="m-seal">{{ formatYuanShort(item.seal_0915) }}</span>
                   <span class="m-seal" :class="{ 'is-withdraw': item.withdraw_warning }">
                     {{ formatYuanShort(item.seal_0920) }}
                   </span>
-                  <span class="m-seal m-strong">{{ formatYuanShort(item.seal_0925) }}</span>
+                  <span
+                    v-if="showFinalSeal(item)"
+                    class="m-seal m-strong"
+                    title="09:25 涨停一字封单额"
+                  >
+                    {{ formatYuanShort(item.seal_0925) }}
+                  </span>
+                  <span
+                    v-else
+                    class="m-open-pct"
+                    :class="numClass(item.auction_pct)"
+                    title="09:25 未封涨停（显示 09:25 开盘竞价涨幅）"
+                  >
+                    {{ item.auction_pct != null ? `竞${formatSignedPctShort(item.auction_pct)}` : '—' }}
+                  </span>
                   <span class="m-pct" :class="numClass(item.current_change_pct ?? item.auction_pct)">
                     {{ formatSignedPct(item.current_change_pct ?? item.auction_pct) }}
                   </span>
@@ -217,13 +235,6 @@
                   </el-icon>
                   <span class="st-name">{{ item.stock_name }}</span>
                   <span v-if="item.board_label" class="mini-board is-green-tag">{{ item.board_label }}</span>
-                  <span
-                    v-for="c in (item.concepts || []).slice(0, 1)"
-                    :key="c"
-                    class="mini-gn"
-                  >
-                    {{ c }}
-                  </span>
                   <button
                     type="button"
                     class="curve-btn"
@@ -234,10 +245,35 @@
                   </button>
                 </div>
 
+                <div v-if="item.concepts && item.concepts.length > 0" class="zone-row-concepts">
+                  <span
+                    v-for="c in item.concepts.slice(0, 2)"
+                    :key="c"
+                    class="mini-gn"
+                    :title="c"
+                  >
+                    {{ c }}
+                  </span>
+                </div>
+
                 <div v-if="greenZone.has_checkpoints" class="zone-row-metrics cols-4">
                   <span class="m-seal-green">{{ formatYuanShort(item.seal_0915) }}</span>
                   <span class="m-seal-green">{{ formatYuanShort(item.seal_0920) }}</span>
-                  <span class="m-seal-green m-strong">{{ formatYuanShort(item.seal_0925) }}</span>
+                  <span
+                    v-if="showFinalSeal(item)"
+                    class="m-seal-green m-strong"
+                    title="09:25 跌停一字封单抛压"
+                  >
+                    {{ formatYuanShort(item.seal_0925) }}
+                  </span>
+                  <span
+                    v-else
+                    class="m-open-pct"
+                    :class="numClass(item.auction_pct)"
+                    title="09:25 开盘竞价跌幅"
+                  >
+                    {{ item.auction_pct != null ? `竞${formatSignedPctShort(item.auction_pct)}` : '—' }}
+                  </span>
                   <span class="m-pct" :class="numClass(item.current_change_pct ?? item.auction_pct)">
                     {{ formatSignedPct(item.current_change_pct ?? item.auction_pct) }}
                   </span>
@@ -572,6 +608,16 @@ function sealColorClass(row: AuctionRankingRow): string {
 function formatSignedPct(val?: number | null): string {
   if (val == null || Number.isNaN(val)) return '—'
   return `${val > 0 ? '+' : ''}${val.toFixed(2)}%`
+}
+
+function formatSignedPctShort(val?: number | null): string {
+  if (val == null || Number.isNaN(val)) return '—'
+  return `${val > 0 ? '+' : ''}${val.toFixed(1)}%`
+}
+
+function showFinalSeal(item: { is_one_word?: boolean; seal_0925?: number | null }): boolean {
+  if (item.is_one_word && item.seal_0925 && item.seal_0925 > 0) return true
+  return Boolean(item.seal_0925 && item.seal_0925 >= 20_000_000)
 }
 
 function formatYuan(val?: number | null): string {
@@ -1055,11 +1101,11 @@ onBeforeUnmount(() => {
   gap: 8px;
 
   &.grid-2 {
-    grid-template-columns: repeat(2, minmax(210px, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   &.grid-4 {
-    grid-template-columns: repeat(4, minmax(215px, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 
@@ -1170,10 +1216,18 @@ onBeforeUnmount(() => {
     display: flex;
     align-items: center;
     flex-wrap: nowrap;
-    gap: 4px;
+    gap: 5px;
     margin-bottom: 3px;
     min-width: 0;
-    overflow: hidden;
+  }
+
+  .zone-row-concepts {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-bottom: 4px;
+    padding-left: 18px;
   }
 
   .st-name {
@@ -1185,14 +1239,13 @@ onBeforeUnmount(() => {
 
   .mini-gn {
     font-size: 10.5px;
-    padding: 0 4px;
+    padding: 0 5px;
     border-radius: 3px;
     background: var(--bg-subtle);
     color: var(--tag-fg);
     border: 1px solid var(--border-color);
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    line-height: 17px;
   }
 
   .mini-board {
@@ -1283,6 +1336,11 @@ onBeforeUnmount(() => {
       &.m-strong {
         font-weight: 700;
       }
+    }
+
+    .m-open-pct {
+      font-size: 11px;
+      font-weight: 600;
     }
 
     .m-pct {
