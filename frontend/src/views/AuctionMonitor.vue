@@ -24,14 +24,18 @@
         </el-radio-group>
 
         <span v-if="liveAuctionWindow" class="live-status-pill is-live">
-          <i class="pulse-dot" />09:15-09:25 竞价实时中
+          <i class="pulse-dot" />
+          {{ snapStage === 'live' ? '09:15-09:25 实时盘口中' : '09:25 竞价定格中' }}
+          <em v-if="lastUpdatedTime" class="sync-ts">({{ silentSyncing ? '同步中' : lastUpdatedTime }})</em>
         </span>
         <span v-else class="live-status-pill">
-          盘后回放 · 含 09:15/20/25 演进
+          09:25 已定格 · 含 9:15/20/25 封单演进
+          <em v-if="lastUpdatedTime" class="sync-ts">({{ lastUpdatedTime }})</em>
         </span>
       </div>
 
       <div class="top-right">
+        <el-switch v-model="excludeSt" size="small" active-text="去ST" @change="handleExcludeStChange" />
         <div class="auto-refresh-ctrl">
           <el-switch
             v-model="autoRefresh"
@@ -65,10 +69,10 @@
       <div class="bench-items">
         <button
           v-for="b in benchmark"
-          :key="b.ticker"
+          :key="b.ticker || b.thscode"
           type="button"
           class="bench-chip"
-          @click="goStock(b.ticker)"
+          @click="goStock(b.ticker || (b.thscode || '').slice(0, 6))"
         >
           <span class="bench-name">{{ b.name }}</span>
           <span class="bench-pct" :class="numClass(b.auction_pct)">
@@ -288,7 +292,6 @@
               <el-option value="gem" label="创业板" />
               <el-option value="star" label="科创板" />
             </el-select>
-            <el-switch v-model="excludeSt" size="small" active-text="去ST" @change="loadRanking(false)" />
             <el-button
               size="small"
               :type="batchMode ? 'warning' : 'default'"
@@ -473,6 +476,9 @@ const benchmark = ref<AuctionBenchmarkItem[]>([])
 const redZones = ref<AuctionDayZone[]>([])
 const greenZone = ref<AuctionDayZone | null>(null)
 const liveAuctionWindow = ref(false)
+const snapStage = ref<'live' | 'final'>('final')
+const lastUpdatedTime = ref('')
+const silentSyncing = ref(false)
 const autoRefresh = ref(false)
 const countdownSec = ref(5)
 let autoRefreshTimer: ReturnType<typeof setInterval> | null = null
@@ -586,7 +592,9 @@ function formatYuanShort(val?: number | null): string {
 }
 
 function goStock(code: string) {
-  router.push(`/stock/${code}`)
+  const clean = String(code || '').trim()
+  if (!clean || clean === 'undefined' || clean === 'null') return
+  router.push(`/stock/${clean}`)
 }
 
 function handleRankRowClick(row: AuctionRankingRow) {
@@ -624,8 +632,9 @@ function startAutoRefreshTimer() {
       return
     }
     countdownSec.value = 5
-    if (!overviewLoading.value && !rankingLoading.value) {
-      void refreshAll(true)
+    // Silent background poll (NO blocking v-loading mask, share backend 4s live cache)
+    if (!overviewLoading.value && !rankingLoading.value && !silentSyncing.value) {
+      void refreshAll(false, true)
     }
   }, 1000)
 }
@@ -688,11 +697,12 @@ async function batchAddWatchlist() {
   selectedRows.value = []
 }
 
-async function loadOverview(force = false) {
-  overviewLoading.value = true
+async function loadOverview(force = false, silent = false) {
+  if (!silent) overviewLoading.value = true
   try {
     const res = await getAuctionOverview({
       trade_date: selectedDate.value || undefined,
+      exclude_st: excludeSt.value,
       force
     })
     if (!selectedDate.value && res.active_date) {
@@ -703,25 +713,27 @@ async function loadOverview(force = false) {
     redZones.value = res.red_zones || []
     greenZone.value = res.green_zone || null
     liveAuctionWindow.value = Boolean(res.live_auction_window)
+    snapStage.value = res.snap_stage === 'live' ? 'live' : 'final'
+    if (res.server_time) lastUpdatedTime.value = res.server_time
     if (liveAuctionWindow.value && !userToggledAutoRefresh && !autoRefresh.value) {
       autoRefresh.value = true
       startAutoRefreshTimer()
     }
   } catch (err: any) {
-    ElMessage.error(err?.response?.data?.detail || '加载集合竞价总览失败')
+    if (!silent) ElMessage.error(err?.response?.data?.detail || '加载集合竞价总览失败')
   } finally {
-    overviewLoading.value = false
+    if (!silent) overviewLoading.value = false
   }
 }
 
-async function loadRanking(force = false) {
+async function loadRanking(force = false, silent = false) {
   const cacheKey = `${selectedDate.value || 'latest'}|${activeTab.value}|${marketFilter.value}|${excludeSt.value}`
-  if (!force && tabCache.has(cacheKey)) {
+  if (!force && !silent && tabCache.has(cacheKey)) {
     rankingRows.value = tabCache.get(cacheKey) || []
     return
   }
   const seq = ++rankingSeq
-  rankingLoading.value = true
+  if (!silent) rankingLoading.value = true
   try {
     const res = await getAuctionRanking({
       tab: activeTab.value,
@@ -736,10 +748,15 @@ async function loadRanking(force = false) {
     rankingRows.value = items
   } catch (err: any) {
     if (seq !== rankingSeq) return
-    ElMessage.error(err?.response?.data?.detail || '加载竞价榜单失败')
+    if (!silent) ElMessage.error(err?.response?.data?.detail || '加载竞价榜单失败')
   } finally {
-    if (seq === rankingSeq) rankingLoading.value = false
+    if (!silent && seq === rankingSeq) rankingLoading.value = false
   }
+}
+
+function handleExcludeStChange() {
+  tabCache.clear()
+  void refreshAll(false, false)
 }
 
 function selectTab(tab: AuctionRankingTab) {
@@ -785,9 +802,14 @@ async function handleManualCapture() {
   }
 }
 
-async function refreshAll(force = false) {
-  if (force) tabCache.clear()
-  await Promise.all([loadOverview(force), loadRanking(force)])
+async function refreshAll(force = false, silent = false) {
+  if (force || silent) tabCache.clear()
+  if (silent) silentSyncing.value = true
+  try {
+    await Promise.all([loadOverview(force, silent), loadRanking(force, silent)])
+  } finally {
+    if (silent) silentSyncing.value = false
+  }
 }
 
 onMounted(() => {
@@ -1406,6 +1428,13 @@ onBeforeUnmount(() => {
     background: #dc2626;
     display: inline-block;
     animation: livePulse 1.3s infinite;
+  }
+
+  .sync-ts {
+    font-style: normal;
+    font-weight: 500;
+    opacity: 0.8;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 }
 

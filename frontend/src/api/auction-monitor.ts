@@ -60,6 +60,7 @@ export interface AuctionOverviewResponse {
   configured: boolean
   active_date: string
   latest_date?: string
+  snap_stage?: 'live' | 'final'
   live_auction_window?: boolean
   server_time?: string
   available_dates: string[]
@@ -131,6 +132,7 @@ export interface AuctionRankingResponse {
 
 export async function getAuctionOverview(params?: {
   trade_date?: string
+  exclude_st?: boolean
   force?: boolean
 }): Promise<AuctionOverviewResponse> {
   const { data } = await api.get('/auction-monitor/overview', { params })

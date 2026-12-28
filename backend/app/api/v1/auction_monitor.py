@@ -13,12 +13,14 @@ router = APIRouter()
 @router.get("/overview", summary="获取集合竞价四区总览（短线风向标 + 近3日红区 + 当日绿区跌停）")
 async def get_auction_overview(
     trade_date: Optional[str] = Query(None, description="交易日期 YYYY-MM-DD，省略取最新"),
+    exclude_st: bool = Query(True, description="是否排除 ST/退市股"),
     force: bool = Query(False),
     db: AsyncSession = Depends(get_db),
 ):
     return await auction_monitor_service.get_overview(
         db,
         trade_date=trade_date,
+        exclude_st=exclude_st,
         force=force,
     )
 

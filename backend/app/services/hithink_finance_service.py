@@ -12,7 +12,7 @@ from sqlalchemy import desc, select
 
 from app.config import settings
 from app.services.lhb_seat_tags import classify_chip_structure, tag_department_seat
-from app.utils.time_utils import today_cn
+from app.utils.time_utils import CN_TZ, today_cn
 
 NOTICE_RISK_KEYWORDS: Tuple[str, ...] = (
     "减持",
@@ -720,6 +720,13 @@ class HiThinkFinanceService:
             and page == 1
             and clamped_size == 20
         )
+        now_cn = datetime.now(CN_TZ)
+        in_live_auction = (
+            now_cn.weekday() < 5
+            and now_cn.hour == 9
+            and 14 <= now_cn.minute <= 26
+            and (not trade_date or trade_date == today_cn().isoformat())
+        )
         return await self._request(
             "/api/a-share/special-data/auction-stock-opportunities",
             {
@@ -731,7 +738,8 @@ class HiThinkFinanceService:
                 "size": clamped_size,
             },
             trade_date=trade_date,
-            archive_type="auction_opp" if is_default_snapshot else None,
+            archive_type="auction_opp" if (is_default_snapshot and not in_live_auction) else None,
+            ttl_override=5 if in_live_auction else None,
             force=force,
         )
 
@@ -1015,22 +1023,30 @@ class HiThinkFinanceService:
         if not unique_ths:
             return {}
 
-        out: Dict[str, Dict[str, Any]] = {}
-        for i in range(0, len(unique_ths), 100):
-            chunk = unique_ths[i : i + 100]
+        chunks = [unique_ths[i : i + 100] for i in range(0, len(unique_ths), 100)]
+
+        async def _fetch_chunk(chunk: List[str]) -> List[Dict[str, Any]]:
             try:
                 res = await self._request(
                     "/api/a-share/auction/snapshot",
                     {"thscodes": ",".join(chunk), "stage": stage},
-                    ttl_override=120 if stage == "live" else 300,
+                    ttl_override=4 if stage == "live" else 300,
                     force=force,
                 )
-                for item in (res.get("data") or {}).get("item") or []:
-                    six = from_thscode(item.get("ticker") or item.get("thscode") or "")
-                    if len(six) == 6:
-                        out[six] = item
+                return list((res.get("data") or {}).get("item") or [])
             except Exception as exc:
                 logger.debug("Batch auction snapshot chunk skipped: {}", exc)
+                return []
+
+        results = await asyncio.gather(*[_fetch_chunk(c) for c in chunks], return_exceptions=True)
+        out: Dict[str, Dict[str, Any]] = {}
+        for batch in results:
+            if not isinstance(batch, list):
+                continue
+            for item in batch:
+                six = from_thscode(item.get("ticker") or item.get("thscode") or "")
+                if len(six) == 6:
+                    out[six] = item
         return out
 
     async def get_short_term_benchmark(
