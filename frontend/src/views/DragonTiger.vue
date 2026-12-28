@@ -19,6 +19,12 @@
         </el-tooltip>
       </div>
       <div class="toolbar-right">
+        <el-switch
+          v-model="excludeSt"
+          size="small"
+          active-text="去ST"
+          @change="handleExcludeStChange"
+        />
         <el-date-picker
           v-model="selectedDate"
           type="date"
@@ -97,10 +103,10 @@
     <!-- 主内容卡片 -->
     <div class="main-card" v-loading="loading">
       <el-tabs v-model="activeTab" @tab-change="handleTabChange">
-        <el-tab-pane :label="`全部龙虎榜 (${allItems.length})`" name="all" />
+        <el-tab-pane :label="`全部龙虎榜 (${visibleAllItems.length})`" name="all" />
         <el-tab-pane :label="`题材资金排行 (${themeFlowRows.length})`" name="themes" />
-        <el-tab-pane :label="`机构榜 (${orgItems.length})`" name="org" />
-        <el-tab-pane :label="`知名游资榜 (${hotMoneyGroups.length})`" name="hot_money" />
+        <el-tab-pane :label="`机构榜 (${visibleOrgItems.length})`" name="org" />
+        <el-tab-pane :label="`知名游资榜 (${filteredHotMoneyGroups.length})`" name="hot_money" />
         <el-tab-pane label="集合竞价机会" name="auction" />
       </el-tabs>
 
@@ -504,8 +510,22 @@ const selectedDate = ref<string>('')
 const activeTradeDate = ref<string>('')
 const keyword = ref('')
 const quickFilter = ref<'all' | 'net_buy' | 'org_buy' | 'hot_buy' | 'resonance' | 'limit_up' | '3day'>('all')
+const EXCLUDE_ST_KEY = 'dragon-tiger-exclude-st'
+const excludeSt = ref(localStorage.getItem(EXCLUDE_ST_KEY) !== 'false')
 const onlyNetBuyHotMoney = ref(false)
 const selectedAuctionWarn = ref('')
+
+function isStStock(name?: string | null): boolean {
+  const up = String(name || '').toUpperCase()
+  return up.includes('ST') || up.includes('退')
+}
+
+function handleExcludeStChange() {
+  localStorage.setItem(EXCLUDE_ST_KEY, excludeSt.value ? 'true' : 'false')
+  if (activeTab.value === 'themes') {
+    void nextTick(() => renderThemeChart())
+  }
+}
 
 const quickFilterOptions = [
   { key: 'all', label: '全部' },
@@ -539,6 +559,14 @@ const archiving = ref(false)
 const themeChartRef = ref<HTMLElement>()
 let themeChart: echarts.ECharts | null = null
 
+const visibleAllItems = computed(() =>
+  excludeSt.value ? allItems.value.filter(item => !isStStock(item.name)) : allItems.value
+)
+
+const visibleOrgItems = computed(() =>
+  excludeSt.value ? orgItems.value.filter(item => !isStStock(item.name)) : orgItems.value
+)
+
 const themeFlowRows = computed(() => {
   const map = new Map<
     string,
@@ -554,7 +582,7 @@ const themeFlowRows = computed(() => {
       seen: Set<string>
     }
   >()
-  allItems.value.forEach(item => {
+  visibleAllItems.value.forEach(item => {
     const concepts = (item.concept_list || []).map(c => c.name).filter(Boolean)
     concepts.forEach(name => {
       let bucket = map.get(name)
@@ -592,7 +620,7 @@ const themeFlowRows = computed(() => {
 })
 
 const lhbSummary = computed(() => {
-  const source = activeTab.value === 'org' ? orgItems.value : allItems.value
+  const source = activeTab.value === 'org' ? visibleOrgItems.value : visibleAllItems.value
   let totalBuy = 0
   let totalSell = 0
   let totalNet = 0
@@ -609,7 +637,7 @@ const lhbSummary = computed(() => {
 })
 
 const filteredStockItems = computed(() => {
-  const source = activeTab.value === 'org' ? orgItems.value : allItems.value
+  const source = activeTab.value === 'org' ? visibleOrgItems.value : visibleAllItems.value
   let list = source.slice()
 
   if (quickFilter.value === 'net_buy') list = list.filter(s => (s.net_value || 0) > 0)
@@ -631,7 +659,17 @@ const filteredStockItems = computed(() => {
 })
 
 const filteredHotMoneyGroups = computed(() => {
-  let list = hotMoneyGroups.value.slice()
+  let list = hotMoneyGroups.value.map(g =>
+    excludeSt.value
+      ? {
+          ...g,
+          stock_list: (g.stock_list || []).filter(s => !isStStock(s.name))
+        }
+      : g
+  )
+  if (excludeSt.value) {
+    list = list.filter(g => (g.stock_list || []).length > 0)
+  }
   if (onlyNetBuyHotMoney.value) {
     list = list.filter(g => (g.buying || 0) > 0)
   }
