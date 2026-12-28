@@ -62,14 +62,14 @@ async def prune_sqlite_bloat_tables(*, keep_days: int = 14) -> Dict[str, Any]:
             {"cutoff_date": cutoff_date},
         )
 
-        # 3. Dynamic group history revisions: keep latest 3 per group + recent
+        # 3. Dynamic group history revisions: keep latest 3 per selection_id
         await _run_delete(
             "dynamic_group_history_revisions",
             """
             DELETE FROM dynamic_group_history_revisions
             WHERE id NOT IN (
                 SELECT id FROM (
-                    SELECT id, ROW_NUMBER() OVER (PARTITION BY group_id ORDER BY id DESC) AS rn
+                    SELECT id, ROW_NUMBER() OVER (PARTITION BY selection_id ORDER BY id DESC) AS rn
                     FROM dynamic_group_history_revisions
                 ) WHERE rn <= 3
             )
@@ -77,14 +77,14 @@ async def prune_sqlite_bloat_tables(*, keep_days: int = 14) -> Dict[str, Any]:
             {},
         )
 
-        # 4. Dynamic group stock history revisions: keep latest 2 per (group_id, stock_code)
+        # 4. Dynamic group stock history revisions: keep latest 2 per stock_code
         await _run_delete(
             "dynamic_group_stock_history_revisions",
             """
             DELETE FROM dynamic_group_stock_history_revisions
             WHERE id NOT IN (
                 SELECT id FROM (
-                    SELECT id, ROW_NUMBER() OVER (PARTITION BY group_id, stock_code ORDER BY id DESC) AS rn
+                    SELECT id, ROW_NUMBER() OVER (PARTITION BY stock_code ORDER BY id DESC) AS rn
                     FROM dynamic_group_stock_history_revisions
                 ) WHERE rn <= 2
             )
