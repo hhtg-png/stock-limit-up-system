@@ -1,5 +1,8 @@
 <template>
   <div class="limit-up-list">
+    <!-- 今日 3 秒作战快览（竞价最强 / 龙虎榜精选 / 自选动态，可折叠） -->
+    <DailyCommandStrip />
+
     <!-- 顶部盘中情绪 KPI 概览条（含悬停梯队与板块分布浮层） -->
     <div v-if="kpiStats.total > 0" class="monitor-kpi-strip">
       <div class="kpi-tile">
@@ -513,6 +516,7 @@
 
 <script setup lang="ts">
 import { computed, ref, reactive, onMounted, onUnmounted, nextTick } from 'vue'
+import DailyCommandStrip from '@/components/DailyCommandStrip.vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowLeft, ArrowRight, Star, StarFilled } from '@element-plus/icons-vue'

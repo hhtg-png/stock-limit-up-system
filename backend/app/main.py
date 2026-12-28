@@ -4,6 +4,7 @@ FastAPI应用主入口
 import asyncio
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from contextlib import asynccontextmanager
 
 from app.config import settings
@@ -201,6 +202,9 @@ app = FastAPI(
     redoc_url="/redoc",
     lifespan=lifespan
 )
+
+# 配置 GZip 响应压缩（大 JSON 体积缩减 ~75%）
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 # 配置CORS
 app.add_middleware(

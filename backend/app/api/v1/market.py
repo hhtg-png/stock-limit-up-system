@@ -1136,3 +1136,122 @@ async def connect_l2():
         "message": "连接成功" if success else "连接失败，请确保通达信客户端已启动",
         "data": tdx_l2_local.get_status()
     }
+
+
+_STOCK_INDEX_CACHE: Optional[tuple] = None
+_PULSE_BAR_CACHE: Optional[tuple] = None
+
+
+@router.get("/stock-index", summary="获取全市场精简股票索引（供前端 Ctrl+K 极速搜索本地匹配）")
+async def get_compact_stock_index(db: AsyncSession = Depends(get_db)):
+    import time as _time
+
+    global _STOCK_INDEX_CACHE
+    now_ts = _time.monotonic()
+    if _STOCK_INDEX_CACHE and now_ts < _STOCK_INDEX_CACHE[0]:
+        return _STOCK_INDEX_CACHE[1]
+
+    stmt = select(Stock.code, Stock.name, Stock.industry).order_by(Stock.code)
+    rows = (await db.execute(stmt)).all()
+    items = [
+        {"c": str(r.code or ""), "n": str(r.name or ""), "i": str(r.industry or "")}
+        for r in rows
+        if r.code and r.name
+    ]
+    payload = {"count": len(items), "items": items}
+    _STOCK_INDEX_CACHE = (now_ts + 21600, payload)
+    return payload
+
+
+@router.get("/pulse-bar", summary="获取顶部大盘温度脉冲条精简数据（涨停/跌停/封板率/连板高度）")
+async def get_market_pulse_bar(db: AsyncSession = Depends(get_db)):
+    import time as _time
+    from sqlalchemy import desc
+    from app.models.market_review import MarketReviewDailyMetric
+    from app.services.realtime_limit_up_service import realtime_limit_up_service
+    from app.utils.time_utils import CN_TZ, today_cn
+
+    global _PULSE_BAR_CACHE
+    now_ts = _time.monotonic()
+    if _PULSE_BAR_CACHE and now_ts < _PULSE_BAR_CACHE[0]:
+        return _PULSE_BAR_CACHE[1]
+
+    sealed = 0
+    opened = 0
+    max_board = 0
+    continuous = 0
+    limit_down = 0
+    up_count = 0
+    down_count = 0
+    trade_date_str = today_cn().isoformat()
+    source = "realtime"
+
+    now_cn = datetime.now(CN_TZ)
+    is_intraday = now_cn.weekday() < 5 and (9 <= now_cn.hour < 15 or (now_cn.hour == 15 and now_cn.minute <= 15))
+
+    if is_intraday:
+        try:
+            pool = await asyncio.wait_for(
+                realtime_limit_up_service.get_fast_limit_up_pool(today_cn()),
+                timeout=4.0,
+            )
+            if pool:
+                for row in pool:
+                    st_name = str(row.get("stock_name") or "").upper()
+                    if "ST" in st_name:
+                        continue
+                    is_broken = bool(row.get("is_broken") or row.get("status") == "opened")
+                    if is_broken:
+                        opened += 1
+                    else:
+                        sealed += 1
+                        days = int(row.get("continuous_days") or 1)
+                        if days > max_board:
+                            max_board = days
+                        if days >= 2:
+                            continuous += 1
+        except Exception as exc:
+            logger.debug("pulse-bar realtime pool fallback: {}", exc)
+
+    # Supplement / fallback with latest MarketReviewDailyMetric
+    try:
+        stmt = select(MarketReviewDailyMetric).order_by(desc(MarketReviewDailyMetric.trade_date)).limit(1)
+        metric = (await db.execute(stmt)).scalar_one_or_none()
+        if metric:
+            if sealed == 0 and opened == 0:
+                trade_date_str = metric.trade_date.isoformat()
+                sealed = int(metric.limit_up_count or 0)
+                limit_down = int(metric.limit_down_count or 0)
+                max_board = int(metric.max_board_height or 0)
+                continuous = int(metric.continuous_count or 0)
+                up_count = int(metric.up_count_ex_st or 0)
+                down_count = int(metric.down_count_ex_st or 0)
+                sr = float(metric.seal_rate or 0)
+                if 0 < sr <= 1:
+                    sr *= 100.0
+                if sr > 0 and sealed > 0:
+                    opened = max(0, round(sealed * (100.0 - sr) / sr))
+                source = "review"
+            elif metric.trade_date == today_cn():
+                limit_down = int(metric.limit_down_count or 0)
+                up_count = int(metric.up_count_ex_st or 0)
+                down_count = int(metric.down_count_ex_st or 0)
+    except Exception:
+        pass
+
+    total_touch = sealed + opened
+    seal_rate = round((sealed / total_touch) * 100.0, 1) if total_touch > 0 else None
+    payload = {
+        "trade_date": trade_date_str,
+        "source": source,
+        "sealed_count": sealed,
+        "opened_count": opened,
+        "seal_rate": seal_rate,
+        "max_board": max_board,
+        "continuous_count": continuous,
+        "limit_down_count": limit_down,
+        "up_count": up_count,
+        "down_count": down_count,
+    }
+    _PULSE_BAR_CACHE = (now_ts + (20 if is_intraday else 120), payload)
+    return payload

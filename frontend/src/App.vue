@@ -17,6 +17,7 @@
             class="sidebar-menu"
             @select="handleMenuSelect"
           >
+            <div v-show="!isCollapsed" class="nav-group-title">盘中实战</div>
             <el-menu-item index="/">
               <el-icon><DataBoard /></el-icon>
               <span>涨停监控</span>
@@ -25,26 +26,20 @@
               <el-icon><Sunny /></el-icon>
               <span>竞价异动</span>
             </el-menu-item>
-            <el-menu-item index="/statistics">
-              <el-icon><PieChart /></el-icon>
-              <span>报表分析</span>
+            <el-menu-item index="/continuous">
+              <el-icon><TrendCharts /></el-icon>
+              <span>连板梯队</span>
             </el-menu-item>
-            <el-menu-item index="/daily-analysis">
-              <el-icon><Calendar /></el-icon>
-              <span>每日分析</span>
+            <el-menu-item index="/dynamic-groups">
+              <el-icon><Collection /></el-icon>
+              <span>动态板块</span>
             </el-menu-item>
-            <el-menu-item index="/daily-info">
-              <el-icon><Document /></el-icon>
-              <span>每日资讯</span>
+            <el-menu-item index="/ultra-short-signals">
+              <el-icon><Bell /></el-icon>
+              <span>超短信号</span>
             </el-menu-item>
-            <el-menu-item index="/live-review">
-              <el-icon><VideoCamera /></el-icon>
-              <span>直播复盘</span>
-            </el-menu-item>
-            <el-menu-item index="/hot-rank">
-              <el-icon><Histogram /></el-icon>
-              <span>人气热榜</span>
-            </el-menu-item>
+
+            <div v-show="!isCollapsed" class="nav-group-title">资金选股</div>
             <el-menu-item index="/watchlist">
               <el-icon><Star /></el-icon>
               <span class="nav-label-badge">
@@ -56,39 +51,59 @@
               <el-icon><Trophy /></el-icon>
               <span>龙虎榜</span>
             </el-menu-item>
+            <el-menu-item index="/hot-rank">
+              <el-icon><Histogram /></el-icon>
+              <span>人气热榜</span>
+            </el-menu-item>
             <el-menu-item index="/limit-up-classification">
               <el-icon><Grid /></el-icon>
               <span>涨停分类</span>
             </el-menu-item>
-            <el-menu-item index="/dynamic-groups">
-              <el-icon><Collection /></el-icon>
-              <span>动态板块</span>
-            </el-menu-item>
-            <el-menu-item index="/jiege-mode">
-              <el-icon><TrendCharts /></el-icon>
-              <span>交易模式</span>
+
+            <div v-show="!isCollapsed" class="nav-group-title">盘后复盘</div>
+            <el-menu-item index="/daily-analysis">
+              <el-icon><Calendar /></el-icon>
+              <span>每日分析</span>
             </el-menu-item>
             <el-menu-item index="/trading-playbook">
               <el-icon><Document /></el-icon>
               <span>交易预案</span>
             </el-menu-item>
-            <el-menu-item index="/industry-trends">
-              <el-icon><TrendCharts /></el-icon>
-              <span>产业趋势</span>
+            <el-menu-item index="/live-review">
+              <el-icon><VideoCamera /></el-icon>
+              <span>直播复盘</span>
             </el-menu-item>
-            <el-menu-item index="/ultra-short-signals">
-              <el-icon><Bell /></el-icon>
-              <span>超短信号</span>
+            <el-menu-item index="/daily-info">
+              <el-icon><Document /></el-icon>
+              <span>每日资讯</span>
             </el-menu-item>
-            <el-menu-item index="/continuous">
-              <el-icon><TrendCharts /></el-icon>
-              <span>连板梯队</span>
+            <el-menu-item index="/statistics">
+              <el-icon><PieChart /></el-icon>
+              <span>报表分析</span>
             </el-menu-item>
 
-            <el-menu-item index="/settings">
-              <el-icon><Setting /></el-icon>
-              <span>系统设置</span>
-            </el-menu-item>
+            <div
+              v-show="!isCollapsed"
+              class="nav-group-title is-toggle"
+              @click="showAdvancedNav = !showAdvancedNav"
+            >
+              <span>进阶与设置</span>
+              <span class="group-arrow">{{ showAdvancedNav ? '▾' : '▸' }}</span>
+            </div>
+            <template v-if="isCollapsed || showAdvancedNav">
+              <el-menu-item index="/industry-trends">
+                <el-icon><TrendCharts /></el-icon>
+                <span>产业趋势</span>
+              </el-menu-item>
+              <el-menu-item index="/jiege-mode">
+                <el-icon><TrendCharts /></el-icon>
+                <span>交易模式</span>
+              </el-menu-item>
+              <el-menu-item index="/settings">
+                <el-icon><Setting /></el-icon>
+                <span>系统设置</span>
+              </el-menu-item>
+            </template>
           </el-menu>
           <div class="collapse-btn" @click="isCollapsed = !isCollapsed">
             <el-icon :size="16">
@@ -107,8 +122,41 @@
                 {{ marketStatusText }}
               </span>
               <span class="current-time">{{ currentTime }}</span>
+
+              <!-- 顶部大盘温度脉冲胶囊 -->
+              <div
+                v-if="pulseBar && (pulseBar.sealed_count > 0 || pulseBar.limit_down_count > 0)"
+                class="market-pulse-strip"
+                title="大盘情绪温度（点击回到涨停监控）"
+                @click="router.push('/')"
+              >
+                <span class="pulse-metric">
+                  涨停 <strong class="p-up">{{ pulseBar.sealed_count }}</strong>
+                </span>
+                <span v-if="pulseBar.limit_down_count > 0" class="pulse-metric">
+                  跌停 <strong class="p-down">{{ pulseBar.limit_down_count }}</strong>
+                </span>
+                <span v-if="pulseBar.seal_rate != null" class="pulse-metric">
+                  封板 <strong :class="pulseBar.seal_rate >= 70 ? 'p-up' : 'p-warn'">{{ pulseBar.seal_rate }}%</strong>
+                </span>
+                <span v-if="pulseBar.max_board > 0" class="pulse-metric">
+                  最高 <strong class="p-up">{{ pulseBar.max_board }}板</strong>
+                </span>
+              </div>
+
+              <!-- 时段智能快捷入口 -->
+              <button
+                v-if="sessionShortcut"
+                type="button"
+                class="session-shortcut-pill"
+                :class="sessionShortcut.tone"
+                @click="router.push(sessionShortcut.path)"
+              >
+                {{ sessionShortcut.label }}
+              </button>
             </div>
             <div class="header-right">
+              <GlobalStockSearch />
               <el-tooltip
                 v-if="watchlistBadgeCount > 0"
                 :content="watchlistPulseTooltip"
@@ -145,9 +193,13 @@
             </div>
           </el-header>
 
-          <!-- 内容 -->
+          <!-- 内容（核心5页 KeepAlive 0ms 秒切） -->
           <el-main class="main">
-            <router-view />
+            <router-view v-slot="{ Component }">
+              <keep-alive :include="['LimitUpList', 'AuctionMonitor', 'DragonTiger', 'HotRank', 'Watchlist']">
+                <component :is="Component" />
+              </keep-alive>
+            </router-view>
           </el-main>
         </el-container>
       </el-container>
@@ -193,12 +245,14 @@ import {
 } from '@element-plus/icons-vue'
 import zhCn from 'element-plus/dist/locale/zh-cn.mjs'
 import AlertPanel from '@/components/alert/AlertPanel.vue'
+import GlobalStockSearch from '@/components/GlobalStockSearch.vue'
 import { useWebSocket } from '@/composables/useWebSocket'
 import { useSpeech } from '@/composables/useSpeech'
 import { useAlertStore } from '@/stores/alert'
 import { useConfigStore } from '@/stores/config'
 import { getConfig, toggleAlert as toggleAlertConfig } from '@/api/config'
 import { getWatchlistPulse } from '@/api/dragon-tiger'
+import { getMarketPulseBar, type MarketPulseBar } from '@/api/market'
 import type { WatchlistPulseResponse } from '@/types/dragon-tiger'
 import dayjs from 'dayjs'
 
@@ -210,11 +264,35 @@ const { connect } = useWebSocket()
 const { unlockSpeech, speechUnlocked } = useSpeech()
 
 const isCollapsed = ref(false)
+const showAdvancedNav = ref(false)
 const showAlertPanel = ref(false)
 const showMobileMore = ref(false)
 const alertEnabled = ref(true)
 const currentTime = ref(dayjs().format('HH:mm:ss'))
+const pulseBar = ref<MarketPulseBar | null>(null)
 const watchlistPulse = ref<WatchlistPulseResponse | null>(null)
+
+const loadMarketPulseBar = () => {
+  getMarketPulseBar()
+    .then(res => {
+      pulseBar.value = res
+    })
+    .catch(() => {})
+}
+
+const sessionShortcut = computed(() => {
+  const now = dayjs()
+  const day = now.day()
+  if (day === 0 || day === 6) return null
+  const mins = now.hour() * 60 + now.minute()
+  if (mins >= 9 * 60 + 14 && mins <= 9 * 60 + 26 && route.path !== '/auction-monitor') {
+    return { label: '🔥 竞价实盘中 →', path: '/auction-monitor', tone: 'is-red' }
+  }
+  if (mins >= 16 * 60 + 15 && mins <= 18 * 60 + 30 && route.path !== '/dragon-tiger') {
+    return { label: '🏆 今日龙虎榜 →', path: '/dragon-tiger', tone: 'is-amber' }
+  }
+  return null
+})
 const watchlistBadgeCount = computed(() => watchlistPulse.value?.badge_count || 0)
 const watchlistPulseTooltip = computed(() => {
   const p = watchlistPulse.value
@@ -252,7 +330,7 @@ const mobileNavItems = [
   { path: '/continuous', label: '连板', icon: TrendCharts },
   { path: '/settings', label: '设置', icon: Setting }
 ]
-const visibleMobileNavItems = mobileNavItems.filter(item => ['/', '/limit-up-classification', '/dynamic-groups', '/continuous'].includes(item.path))
+const visibleMobileNavItems = mobileNavItems.filter(item => ['/', '/auction-monitor', '/dragon-tiger', '/watchlist'].includes(item.path))
 const moreMenuActive = computed(() => !visibleMobileNavItems.some(item => isMobileNavActive(item.path)))
 
 // 当前路由
@@ -337,9 +415,11 @@ const enableMobileSpeech = () => {
 // 更新时间
 let timeInterval: number
 let pulseInterval: number
+let marketPulseInterval: number
 onMounted(() => {
   loadAlertConfig()
   loadWatchlistPulse()
+  loadMarketPulseBar()
   connect()
   timeInterval = window.setInterval(() => {
     currentTime.value = dayjs().format('HH:mm:ss')
@@ -349,11 +429,17 @@ onMounted(() => {
       loadWatchlistPulse()
     }
   }, 180000)
+  marketPulseInterval = window.setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      loadMarketPulseBar()
+    }
+  }, 30000)
 })
 
 onUnmounted(() => {
   clearInterval(timeInterval)
   clearInterval(pulseInterval)
+  clearInterval(marketPulseInterval)
 })
 </script>
 
@@ -399,11 +485,34 @@ onUnmounted(() => {
 
   .sidebar-menu {
     flex: 1;
+    overflow-y: auto;
     border-right: none;
     background: transparent;
 
+    .nav-group-title {
+      padding: 10px 16px 4px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.5px;
+      color: rgba(148, 163, 184, 0.72);
+      user-select: none;
+
+      &.is-toggle {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        cursor: pointer;
+
+        &:hover {
+          color: #e2e8f0;
+        }
+      }
+    }
+
     :deep(.el-menu-item) {
-      color: rgba(255, 255, 255, 0.65);
+      height: 40px;
+      line-height: 40px;
+      color: rgba(255, 255, 255, 0.72);
 
       &:hover {
         color: #fff;
@@ -488,19 +597,82 @@ onUnmounted(() => {
     }
 
     .current-time {
-      font-size: 14px;
-      color: #666;
+      font-size: 13.5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #475569;
+    }
+
+    .market-pulse-strip {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      font-size: 12px;
+      color: #475569;
+      cursor: pointer;
+
+      &:hover {
+        border-color: #93c5fd;
+        background: #f1f5f9;
+      }
+
+      .pulse-metric {
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .p-up {
+        color: #d92d20;
+      }
+
+      .p-down {
+        color: #047857;
+      }
+
+      .p-warn {
+        color: #b45309;
+      }
+    }
+
+    .session-shortcut-pill {
+      border: none;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+
+      &.is-red {
+        background: #fee2e2;
+        color: #b91c1c;
+      }
+
+      &.is-amber {
+        background: #fef3c7;
+        color: #b45309;
+      }
     }
   }
 
   .header-right {
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: 12px;
 
     .alert-badge {
-      margin-right: 8px;
+      margin-right: 4px;
     }
+  }
+}
+
+@media (max-width: 1180px) {
+  .header .header-left .market-pulse-strip,
+  .header .header-left .session-shortcut-pill {
+    display: none;
   }
 }
 

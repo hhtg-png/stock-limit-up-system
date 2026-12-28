@@ -70,3 +70,32 @@ export async function searchStocks(q: string, limit = 10): Promise<StockSearchIt
   })
   return data
 }
+
+export interface CompactStockIndexItem {
+  c: string
+  n: string
+  i: string
+}
+
+export interface MarketPulseBar {
+  trade_date: string
+  source: string
+  sealed_count: number
+  opened_count: number
+  seal_rate: number | null
+  max_board: number
+  continuous_count: number
+  limit_down_count: number
+  up_count: number
+  down_count: number
+}
+
+export async function getCompactStockIndex(): Promise<{ count: number; items: CompactStockIndexItem[] }> {
+  const { data } = await api.get('/market/stock-index')
+  return data
+}
+
+export async function getMarketPulseBar(): Promise<MarketPulseBar> {
+  const { data } = await api.get('/market/pulse-bar')
+  return data
+}

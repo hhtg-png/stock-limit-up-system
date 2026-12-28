@@ -19,11 +19,15 @@ def build_engine_options(database_url: str) -> dict:
 
 
 def configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
-    """Reduce transient SQLite lock failures during background sync writes."""
+    """Apply WAL best-practice pragmas for fast reads/writes and fewer lock timeouts."""
     cursor = dbapi_connection.cursor()
     try:
         cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.execute("PRAGMA busy_timeout=30000")
+        cursor.execute("PRAGMA cache_size=-32000")
+        cursor.execute("PRAGMA temp_store=MEMORY")
+        cursor.execute("PRAGMA mmap_size=268435456")
     finally:
         cursor.close()
 

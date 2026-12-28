@@ -140,6 +140,20 @@ class AuctionMonitorApiTests(unittest.TestCase):
                 "0925": {"amount_yuan": 2.8e8, "pct": 10.0},
             },
         }
+        async def _run():
+            out = await svc.get_overview(None)
+            self.assertEqual(len(out["red_zones"]), 1)
+            self.assertEqual(len(out["red_zones"][0]["items"]), 1)
+            self.assertEqual(len(out["green_zone"]["items"]), 1)
+            # Background tick enrichment runs non-blockingly and populates 09:15/09:20
+            if svc._bg_enrich_task is not None:
+                await svc._bg_enrich_task
+            out2 = await svc.get_overview(None)
+            self.assertTrue(out2["red_zones"][0]["has_checkpoints"])
+            self.assertEqual(out2["red_zones"][0]["items"][0]["seal_0915"], 1.2e7)
+            self.assertEqual(out2["red_zones"][0]["items"][0]["seal_0920"], 2.1e7)
+            self.assertTrue(out2["green_zone"]["has_checkpoints"])
+
         with (
             patch.object(
                 svc,
@@ -150,14 +164,7 @@ class AuctionMonitorApiTests(unittest.TestCase):
             patch.object(svc, "fetch_stock_auction_ticks", new=AsyncMock(return_value=fake_tick)),
             patch("app.services.auction_monitor_service.hithink_finance_service.is_configured", return_value=False),
         ):
-            out = asyncio.run(svc.get_overview(None))
-            self.assertEqual(len(out["red_zones"]), 1)
-            self.assertEqual(len(out["red_zones"][0]["items"]), 1)
-            self.assertTrue(out["red_zones"][0]["has_checkpoints"])
-            self.assertEqual(out["red_zones"][0]["items"][0]["seal_0915"], 1.2e7)
-            self.assertEqual(out["red_zones"][0]["items"][0]["seal_0920"], 2.1e7)
-            self.assertEqual(len(out["green_zone"]["items"]), 1)
-            self.assertTrue(out["green_zone"]["has_checkpoints"])
+            asyncio.run(_run())
 
 
 if __name__ == "__main__":

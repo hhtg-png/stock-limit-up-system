@@ -147,6 +147,7 @@ class AuctionMonitorService:
         self._em_cooldown_until: float = 0.0
         self._em_consecutive_failures: int = 0
         self._universe_lock = asyncio.Lock()
+        self._bg_enrich_task: Optional[asyncio.Task] = None
 
     @staticmethod
     def _is_live_bidding_stage(active_date: str) -> bool:
@@ -1250,14 +1251,26 @@ class AuctionMonitorService:
         red_top = red_candidates[:40]
         green_top = green_candidates[:40]
 
-        # Only gently enrich missing rows after 09:25 when checkpoints didn't already capture them
+        # Never block HTTP overview response waiting on slow Eastmoney ticks; enrich missing rows in background!
         latest_date = available_dates[0] if available_dates else active_date
         live_bidding = self._is_live_bidding_stage(active_date)
         if active_date == latest_date and not live_bidding:
-            await asyncio.gather(
-                self._enrich_rows_with_live_ticks(red_top, limit=12, force=False),
-                self._enrich_rows_with_live_ticks(green_top, limit=12, force=False),
+            needs_enrich = any(
+                (r.get("seal_0915") is None or r.get("seal_0920") is None)
+                for r in (red_top[:12] + green_top[:12])
             )
+            if needs_enrich and (self._bg_enrich_task is None or self._bg_enrich_task.done()):
+                async def _bg_enrich(reds: List[Dict[str, Any]], greens: List[Dict[str, Any]]):
+                    try:
+                        await asyncio.gather(
+                            self._enrich_rows_with_live_ticks(reds, limit=12, force=False),
+                            self._enrich_rows_with_live_ticks(greens, limit=12, force=False),
+                            return_exceptions=True,
+                        )
+                    except Exception:
+                        pass
+
+                self._bg_enrich_task = asyncio.create_task(_bg_enrich(red_top, green_top))
 
         red_has_ckpts = live_bidding or any((r.get("seal_0915") is not None or r.get("seal_0920") is not None) for r in red_top)
         green_has_ckpts = live_bidding or any((r.get("seal_0915") is not None or r.get("seal_0920") is not None) for r in green_top)

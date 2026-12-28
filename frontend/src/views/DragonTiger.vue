@@ -3,7 +3,7 @@
     <!-- 顶部栏 -->
     <div class="toolbar">
       <div class="toolbar-left">
-        <h3>龙虎榜与竞价机会</h3>
+        <h3>龙虎榜</h3>
         <el-tag size="small" type="primary" effect="plain">同花顺官方 + 席位金额融合</el-tag>
         <el-tag v-if="activeTradeDate" size="small" type="info" effect="plain">
           交易日 {{ activeTradeDate }}
@@ -44,6 +44,9 @@
           :prefix-icon="Search"
           class="search-input"
         />
+        <el-button size="small" type="warning" plain @click="router.push('/auction-monitor')">
+          集合竞价异动 →
+        </el-button>
         <el-button size="small" :loading="archiving" @click="handleArchiveSync">
           归档入库
         </el-button>
@@ -107,7 +110,6 @@
         <el-tab-pane :label="`题材资金排行 (${themeFlowRows.length})`" name="themes" />
         <el-tab-pane :label="`机构榜 (${visibleOrgItems.length})`" name="org" />
         <el-tab-pane :label="`知名游资榜 (${filteredHotMoneyGroups.length})`" name="hot_money" />
-        <el-tab-pane label="集合竞价机会" name="auction" />
       </el-tabs>
 
       <!-- 全部榜 / 机构榜 -->

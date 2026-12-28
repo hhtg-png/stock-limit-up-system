@@ -428,6 +428,15 @@ class DataScheduler:
             misfire_grace_time=900,
         )
         self.scheduler.add_job(
+            self._prune_sqlite_bloat,
+            CronTrigger(day_of_week="sun", hour=4, minute=0, timezone=CN_TZ),
+            id="sqlite_weekly_prune",
+            name="SQLite 历史冗余修订每周清理",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=3600,
+        )
+        self.scheduler.add_job(
             self._archive_hithink_lhb,
             CronTrigger(day_of_week="mon-fri", hour=17, minute=40, timezone=CN_TZ),
             id="hithink_archive_lhb",
@@ -2417,6 +2426,16 @@ class DataScheduler:
             logger.info("HiThink limit-stats archive finished: {}", res.get("archived"))
         except Exception as e:
             logger.warning(f"HiThink limit-stats archive error: {e}")
+
+    async def _prune_sqlite_bloat(self):
+        """每周日凌晨清理高体积历史修订/导出日志，防止 SQLite 膨胀"""
+        try:
+            from app.services.db_maintenance_service import prune_sqlite_bloat_tables
+
+            res = await prune_sqlite_bloat_tables(keep_days=14)
+            logger.info("Weekly SQLite prune finished: {}", res)
+        except Exception as e:
+            logger.warning(f"Weekly SQLite prune error: {e}")
 
     async def _archive_hithink_lhb(self):
         """17:40 归档同花顺官方龙虎榜（全部/机构/游资）"""
