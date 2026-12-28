@@ -1151,12 +1151,12 @@ async def get_compact_stock_index(db: AsyncSession = Depends(get_db)):
     if _STOCK_INDEX_CACHE and now_ts < _STOCK_INDEX_CACHE[0]:
         return _STOCK_INDEX_CACHE[1]
 
-    stmt = select(Stock.code, Stock.name, Stock.industry).order_by(Stock.code)
+    stmt = select(Stock.stock_code, Stock.stock_name, Stock.industry).order_by(Stock.stock_code)
     rows = (await db.execute(stmt)).all()
     items = [
-        {"c": str(r.code or ""), "n": str(r.name or ""), "i": str(r.industry or "")}
+        {"c": str(r.stock_code or ""), "n": str(r.stock_name or ""), "i": str(r.industry or "")}
         for r in rows
-        if r.code and r.name
+        if r.stock_code and r.stock_name
     ]
     payload = {"count": len(items), "items": items}
     _STOCK_INDEX_CACHE = (now_ts + 21600, payload)

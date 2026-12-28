@@ -584,10 +584,10 @@ class AuctionMonitorService:
             return {}
         try:
             async with async_session_maker() as session:
-                stmt = select(Stock.code, Stock.name, Stock.industry).where(Stock.code.in_(codes))
+                stmt = select(Stock.stock_code, Stock.stock_name, Stock.industry).where(Stock.stock_code.in_(codes))
                 rows = (await session.execute(stmt)).all()
                 return {
-                    from_thscode(r.code): (str(r.name or ""), str(r.industry or ""))
+                    from_thscode(r.stock_code): (str(r.stock_name or ""), str(r.industry or ""))
                     for r in rows
                 }
         except Exception:
