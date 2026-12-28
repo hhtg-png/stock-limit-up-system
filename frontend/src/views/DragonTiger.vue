@@ -663,12 +663,12 @@ const filteredHotMoneyGroups = computed(() => {
     excludeSt.value
       ? {
           ...g,
-          stock_list: (g.stock_list || []).filter(s => !isStStock(s.name))
+          rows: (g.rows || []).filter(s => !isStStock(s.name))
         }
       : g
   )
   if (excludeSt.value) {
-    list = list.filter(g => (g.stock_list || []).length > 0)
+    list = list.filter(g => (g.rows || []).length > 0)
   }
   if (onlyNetBuyHotMoney.value) {
     list = list.filter(g => (g.buying || 0) > 0)
