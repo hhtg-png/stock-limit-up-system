@@ -610,3 +610,129 @@ async def continuous_websocket(
         logger.info(f"Continuous WS disconnected: {client_id}")
     except Exception as e:
         logger.error(f"Continuous WS error: {e}")
+
+
+# ------------------------------------------------------------------
+# 集合竞价异动 1 秒级实时 WebSocket 推送引擎（共享单泵扇出）
+# ------------------------------------------------------------------
+_auction_ws_clients: dict[str, dict] = {}
+_auction_ws_pump_task: Optional[asyncio.Task] = None
+
+
+async def _send_auction_snapshot_to(client_id: str) -> None:
+    from app.services.auction_monitor_service import auction_monitor_service
+
+    client = _auction_ws_clients.get(client_id)
+    if not client:
+        return
+    ws: WebSocket = client["ws"]
+    sub = client["sub"]
+    try:
+        payload = await auction_monitor_service.build_ws_push_payload(
+            tab=sub.get("tab", "limit_up_bid"),
+            market=sub.get("market", "a_share"),
+            exclude_st=bool(sub.get("exclude_st", True)),
+            trade_date=sub.get("trade_date") or None,
+        )
+        await ws.send_json({
+            "type": "auction_snapshot",
+            "data": payload,
+            "timestamp": datetime.now().isoformat(),
+        })
+    except Exception:
+        _auction_ws_clients.pop(client_id, None)
+
+
+async def _auction_ws_pump_loop() -> None:
+    from app.services.auction_monitor_service import auction_monitor_service
+
+    logger.info("AuctionMonitor 1s real-time WS pump started")
+    try:
+        while _auction_ws_clients:
+            cn = now_cn()
+            is_weekday = cn.weekday() < 5
+            in_live_auction = is_weekday and cn.hour == 9 and (14 <= cn.minute <= 25)
+            in_trading = is_weekday and (
+                (cn.hour == 9 and cn.minute >= 25)
+                or (10 <= cn.hour < 15)
+                or (cn.hour == 15 and cn.minute <= 2)
+            )
+            if in_live_auction or in_trading:
+                try:
+                    await auction_monitor_service.refresh_live_quotes_fast(today_cn().isoformat())
+                except Exception as exc:
+                    logger.debug("Auction fast quote pump tick skipped: {}", exc)
+
+                client_ids = list(_auction_ws_clients.keys())
+                if client_ids:
+                    await asyncio.gather(
+                        *[_send_auction_snapshot_to(cid) for cid in client_ids],
+                        return_exceptions=True,
+                    )
+                await asyncio.sleep(1.0 if in_live_auction else 1.5)
+            else:
+                await asyncio.sleep(10.0)
+    except asyncio.CancelledError:
+        pass
+    finally:
+        logger.info("AuctionMonitor real-time WS pump stopped")
+
+
+def _ensure_auction_ws_pump() -> None:
+    global _auction_ws_pump_task
+    if _auction_ws_pump_task is None or _auction_ws_pump_task.done():
+        _auction_ws_pump_task = asyncio.create_task(_auction_ws_pump_loop())
+
+
+@router.websocket("/ws/auction-monitor")
+async def auction_monitor_websocket(
+    websocket: WebSocket,
+    client_id: Optional[str] = Query(None),
+):
+    """集合竞价异动 1 秒级实时推送 WebSocket（09:15-09:25 1秒推，盘中 1.5秒推）"""
+    cid = client_id or f"auc-{str(uuid.uuid4())[:8]}"
+    await websocket.accept()
+    _auction_ws_clients[cid] = {
+        "ws": websocket,
+        "sub": {
+            "tab": "limit_up_bid",
+            "market": "a_share",
+            "exclude_st": True,
+            "trade_date": None,
+        },
+    }
+    _ensure_auction_ws_pump()
+    logger.info("AuctionMonitor WS connected: {}", cid)
+
+    try:
+        # Send immediate initial snapshot on connect
+        await _send_auction_snapshot_to(cid)
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                msg = json.loads(raw)
+            except Exception:
+                continue
+            mtype = msg.get("type")
+            if mtype == "subscribe":
+                sub = _auction_ws_clients.get(cid, {}).get("sub")
+                if sub is not None:
+                    if "tab" in msg:
+                        sub["tab"] = str(msg["tab"] or "limit_up_bid")
+                    if "market" in msg:
+                        sub["market"] = str(msg["market"] or "a_share")
+                    if "exclude_st" in msg:
+                        sub["exclude_st"] = bool(msg["exclude_st"])
+                    if "trade_date" in msg:
+                        sub["trade_date"] = msg["trade_date"] or None
+                await _send_auction_snapshot_to(cid)
+            elif mtype == "ping":
+                await websocket.send_json({"type": "pong", "timestamp": datetime.now().isoformat()})
+    except WebSocketDisconnect:
+        logger.info("AuctionMonitor WS disconnected: {}", cid)
+    except Exception as exc:
+        logger.debug("AuctionMonitor WS closed ({}): {}", cid, exc)
+    finally:
+        _auction_ws_clients.pop(cid, None)
+        if not _auction_ws_clients and _auction_ws_pump_task and not _auction_ws_pump_task.done():
+            _auction_ws_pump_task.cancel()

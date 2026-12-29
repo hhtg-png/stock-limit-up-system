@@ -10,7 +10,7 @@
       <div class="drawer-toolbar">
         <div class="meta-pills">
           <el-tag v-if="tickData?.live_auction_window" size="small" type="danger" effect="dark">
-            09:15-09:25 实时演进中 (5秒刷新)
+            09:15-09:25 实时演进中 (1.5秒刷新)
           </el-tag>
           <el-tag v-else-if="tickData?.source === 'checkpoints'" size="small" type="warning" effect="light">
             {{ tickData?.trade_date || '' }} 09:15/20/25 三节点演进
@@ -326,8 +326,8 @@ async function loadTicks(force = false) {
     stopPoll()
     if (props.modelValue && tickData.value?.live_auction_window) {
       pollTimer = setInterval(() => {
-        void loadTicks(true)
-      }, 5000)
+        void loadTicks(false)
+      }, 1500)
     }
   } finally {
     loading.value = false

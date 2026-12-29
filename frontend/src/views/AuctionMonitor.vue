@@ -23,28 +23,26 @@
           <el-radio-button value="compact">今日红绿</el-radio-button>
         </el-radio-group>
 
-        <span v-if="liveAuctionWindow" class="live-status-pill is-live">
+        <span v-if="wsConnected && realtimeStreamEnabled" class="live-status-pill is-live">
           <i class="pulse-dot" />
-          {{ snapStage === 'live' ? '09:15-09:25 实时盘口中' : '09:25 竞价定格中' }}
-          <em v-if="lastUpdatedTime" class="sync-ts">({{ silentSyncing ? '同步中' : lastUpdatedTime }})</em>
+          {{ liveAuctionWindow ? '09:15-09:25 1秒实时推送' : '盘口实时推送中' }}
+          <em v-if="lastUpdatedTime" class="sync-ts">({{ lastUpdatedTime }})</em>
         </span>
         <span v-else class="live-status-pill">
-          09:25 已定格 · 含 9:15/20/25 封单演进
+          {{ liveAuctionWindow ? '竞价实时连接中...' : '09:25 封单演进' }}
           <em v-if="lastUpdatedTime" class="sync-ts">({{ lastUpdatedTime }})</em>
         </span>
       </div>
 
       <div class="top-right">
         <el-switch v-model="excludeSt" size="small" active-text="去ST" @change="handleExcludeStChange" />
-        <div class="auto-refresh-ctrl">
-          <el-switch
-            v-model="autoRefresh"
-            size="small"
-            active-text="5秒实时"
-            @change="handleAutoRefreshToggle"
-          />
-          <span v-if="autoRefresh" class="countdown-tag">{{ countdownSec }}s</span>
-        </div>
+        <el-switch
+          v-model="realtimeStreamEnabled"
+          size="small"
+          active-text="实时推"
+          inactive-text="暂停"
+          @change="handleRealtimeStreamToggle"
+        />
         <el-switch
           v-model="darkMode"
           size="small"
@@ -121,6 +119,7 @@
                 v-for="item in zone.items"
                 :key="`${zone.trade_date}-${item.stock_code}`"
                 class="zone-row"
+                :class="zone.is_active ? flashMap[item.stock_code] : ''"
                 @click="goStock(item.stock_code)"
               >
                 <div class="zone-row-top">
@@ -222,6 +221,7 @@
                 v-for="item in greenZone.items"
                 :key="`g-${item.stock_code}`"
                 class="zone-row"
+                :class="flashMap[item.stock_code]"
                 @click="goStock(item.stock_code)"
               >
                 <div class="zone-row-top">
@@ -322,7 +322,7 @@
             />
           </div>
           <div class="rank-toolbar-right">
-            <el-select v-model="marketFilter" size="small" style="width: 92px" @change="loadRanking(false)">
+            <el-select v-model="marketFilter" size="small" style="width: 92px" @change="handleMarketChange">
               <el-option value="a_share" label="全市场" />
               <el-option value="sh_sz_main" label="沪深主板" />
               <el-option value="gem" label="创业板" />
@@ -475,7 +475,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Refresh, Search, Star, StarFilled } from '@element-plus/icons-vue'
@@ -514,11 +514,14 @@ const greenZone = ref<AuctionDayZone | null>(null)
 const liveAuctionWindow = ref(false)
 const snapStage = ref<'live' | 'final'>('final')
 const lastUpdatedTime = ref('')
-const silentSyncing = ref(false)
-const autoRefresh = ref(false)
-const countdownSec = ref(5)
-let autoRefreshTimer: ReturnType<typeof setInterval> | null = null
-let userToggledAutoRefresh = false
+const realtimeStreamEnabled = ref(true)
+const wsConnected = ref(false)
+const flashMap = reactive<Record<string, string>>({})
+const prevMetricValues = new Map<string, number>()
+let auctionWs: WebSocket | null = null
+let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null
+let wsPingTimer: ReturnType<typeof setInterval> | null = null
+let isViewActive = true
 
 const tickDrawerVisible = ref(false)
 const tickDrawerCode = ref('')
@@ -662,35 +665,152 @@ function openTickDrawer(code: string, name?: string, tradeDate?: string) {
   tickDrawerVisible.value = true
 }
 
-function stopAutoRefreshTimer() {
-  if (autoRefreshTimer) {
-    clearInterval(autoRefreshTimer)
-    autoRefreshTimer = null
+function buildAuctionWsUrl(): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${proto}//${window.location.host}/ws/auction-monitor`
+}
+
+function triggerRowFlashes(rows: { stock_code: string; seal_0925?: number | null; current_change_pct?: number | null }[]) {
+  for (const r of rows) {
+    const curVal = Number(r.seal_0925 || 0) + Number(r.current_change_pct || 0) * 1e6
+    const prev = prevMetricValues.get(r.stock_code)
+    prevMetricValues.set(r.stock_code, curVal)
+    if (prev !== undefined && Math.abs(curVal - prev) > 1e-3) {
+      const cls = curVal > prev ? 'flash-up' : 'flash-down'
+      flashMap[r.stock_code] = cls
+      setTimeout(() => {
+        if (flashMap[r.stock_code] === cls) {
+          delete flashMap[r.stock_code]
+        }
+      }, 650)
+    }
   }
 }
 
-function startAutoRefreshTimer() {
-  stopAutoRefreshTimer()
-  countdownSec.value = 5
-  autoRefreshTimer = setInterval(() => {
-    if (countdownSec.value > 1) {
-      countdownSec.value -= 1
-      return
-    }
-    countdownSec.value = 5
-    // Silent background poll (NO blocking v-loading mask, share backend 4s live cache)
-    if (!overviewLoading.value && !rankingLoading.value && !silentSyncing.value) {
-      void refreshAll(false, true)
-    }
-  }, 1000)
+function applyOverviewPayload(res: {
+  active_date?: string
+  available_dates?: string[]
+  benchmark?: AuctionBenchmarkItem[]
+  red_zones?: AuctionDayZone[]
+  green_zone?: AuctionDayZone | null
+  live_auction_window?: boolean
+  snap_stage?: 'live' | 'final'
+  server_time?: string
+}) {
+  if (!selectedDate.value && res.active_date) {
+    selectedDate.value = res.active_date
+  }
+  availableDates.value = res.available_dates || []
+  benchmark.value = res.benchmark || []
+  redZones.value = res.red_zones || []
+  greenZone.value = res.green_zone || null
+  liveAuctionWindow.value = Boolean(res.live_auction_window)
+  snapStage.value = res.snap_stage === 'live' ? 'live' : 'final'
+  if (res.server_time) lastUpdatedTime.value = res.server_time
+  const activeRed = res.red_zones?.[0]?.items || []
+  const activeGreen = res.green_zone?.items || []
+  triggerRowFlashes([...activeRed, ...activeGreen])
 }
 
-function handleAutoRefreshToggle() {
-  userToggledAutoRefresh = true
-  if (autoRefresh.value) {
-    startAutoRefreshTimer()
+function sendWsSubscribe() {
+  if (!auctionWs || auctionWs.readyState !== WebSocket.OPEN) return
+  auctionWs.send(
+    JSON.stringify({
+      type: 'subscribe',
+      tab: activeTab.value,
+      market: marketFilter.value,
+      exclude_st: excludeSt.value,
+      trade_date: selectedDate.value || null
+    })
+  )
+}
+
+function closeAuctionWs() {
+  if (wsReconnectTimer) {
+    clearTimeout(wsReconnectTimer)
+    wsReconnectTimer = null
+  }
+  if (wsPingTimer) {
+    clearInterval(wsPingTimer)
+    wsPingTimer = null
+  }
+  if (auctionWs) {
+    try {
+      auctionWs.onclose = null
+      auctionWs.close()
+    } catch {
+      // ignore
+    }
+    auctionWs = null
+  }
+  wsConnected.value = false
+}
+
+function connectAuctionWs() {
+  if (!realtimeStreamEnabled.value || !isViewActive) return
+  closeAuctionWs()
+  try {
+    const ws = new WebSocket(buildAuctionWsUrl())
+    auctionWs = ws
+    ws.onopen = () => {
+      wsConnected.value = true
+      sendWsSubscribe()
+      wsPingTimer = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'ping' }))
+        }
+      }, 25000)
+    }
+    ws.onmessage = ev => {
+      try {
+        const msg = JSON.parse(ev.data)
+        if (msg.type === 'auction_snapshot' && msg.data) {
+          if (msg.data.overview) {
+            applyOverviewPayload(msg.data.overview)
+            overviewLoading.value = false
+          }
+          if (msg.data.ranking && msg.data.ranking.tab === activeTab.value) {
+            const items = msg.data.ranking.items || []
+            const cacheKey = `${selectedDate.value || 'latest'}|${activeTab.value}|${marketFilter.value}|${excludeSt.value}`
+            tabCache.set(cacheKey, items)
+            rankingRows.value = items
+            rankingLoading.value = false
+          }
+          if (msg.data.server_time) {
+            lastUpdatedTime.value = msg.data.server_time
+          }
+        }
+      } catch {
+        // ignore malformed packet
+      }
+    }
+    ws.onclose = () => {
+      wsConnected.value = false
+      if (wsPingTimer) {
+        clearInterval(wsPingTimer)
+        wsPingTimer = null
+      }
+      if (realtimeStreamEnabled.value && isViewActive) {
+        wsReconnectTimer = setTimeout(() => connectAuctionWs(), 2000)
+      }
+    }
+    ws.onerror = () => {
+      try {
+        ws.close()
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    wsConnected.value = false
+  }
+}
+
+function handleRealtimeStreamToggle() {
+  if (realtimeStreamEnabled.value) {
+    connectAuctionWs()
   } else {
-    stopAutoRefreshTimer()
+    closeAuctionWs()
   }
 }
 
@@ -751,20 +871,7 @@ async function loadOverview(force = false, silent = false) {
       exclude_st: excludeSt.value,
       force
     })
-    if (!selectedDate.value && res.active_date) {
-      selectedDate.value = res.active_date
-    }
-    availableDates.value = res.available_dates || []
-    benchmark.value = res.benchmark || []
-    redZones.value = res.red_zones || []
-    greenZone.value = res.green_zone || null
-    liveAuctionWindow.value = Boolean(res.live_auction_window)
-    snapStage.value = res.snap_stage === 'live' ? 'live' : 'final'
-    if (res.server_time) lastUpdatedTime.value = res.server_time
-    if (liveAuctionWindow.value && !userToggledAutoRefresh && !autoRefresh.value) {
-      autoRefresh.value = true
-      startAutoRefreshTimer()
-    }
+    applyOverviewPayload(res)
   } catch (err: any) {
     if (!silent) ElMessage.error(err?.response?.data?.detail || '加载集合竞价总览失败')
   } finally {
@@ -802,25 +909,43 @@ async function loadRanking(force = false, silent = false) {
 
 function handleExcludeStChange() {
   tabCache.clear()
-  void refreshAll(false, false)
+  if (wsConnected.value) sendWsSubscribe()
+  else void refreshAll(false, false)
+}
+
+function handleMarketChange() {
+  if (wsConnected.value) sendWsSubscribe()
+  else void loadRanking(false)
 }
 
 function selectTab(tab: AuctionRankingTab) {
   if (activeTab.value === tab) return
   activeTab.value = tab
   selectedRows.value = []
-  void loadRanking(false)
+  const cacheKey = `${selectedDate.value || 'latest'}|${activeTab.value}|${marketFilter.value}|${excludeSt.value}`
+  if (tabCache.has(cacheKey)) {
+    rankingRows.value = tabCache.get(cacheKey) || []
+  }
+  if (wsConnected.value) {
+    sendWsSubscribe()
+  } else {
+    void loadRanking(false)
+  }
 }
 
 function stepDate(delta: 1 | -1) {
   const target = delta > 0 ? prevAvailableDate.value : nextAvailableDate.value
   if (!target) return
   selectedDate.value = target
-  void refreshAll(false)
+  tabCache.clear()
+  if (wsConnected.value) sendWsSubscribe()
+  else void refreshAll(false)
 }
 
 function handleDateChange() {
-  void refreshAll(false)
+  tabCache.clear()
+  if (wsConnected.value) sendWsSubscribe()
+  else void refreshAll(false)
 }
 
 async function handleManualCapture() {
@@ -850,21 +975,31 @@ async function handleManualCapture() {
 
 async function refreshAll(force = false, silent = false) {
   if (force || silent) tabCache.clear()
-  if (silent) silentSyncing.value = true
-  try {
-    await Promise.all([loadOverview(force, silent), loadRanking(force, silent)])
-  } finally {
-    if (silent) silentSyncing.value = false
-  }
+  await Promise.all([loadOverview(force, silent), loadRanking(force, silent)])
 }
 
 onMounted(() => {
+  isViewActive = true
   void watchlistStore.ensureLoaded()
   void refreshAll(false)
+  connectAuctionWs()
+})
+
+onActivated(() => {
+  isViewActive = true
+  if (realtimeStreamEnabled.value && !wsConnected.value) {
+    connectAuctionWs()
+  }
+})
+
+onDeactivated(() => {
+  isViewActive = false
+  closeAuctionWs()
 })
 
 onBeforeUnmount(() => {
-  stopAutoRefreshTimer()
+  isViewActive = false
+  closeAuctionWs()
 })
 </script>
 
@@ -1203,6 +1338,15 @@ onBeforeUnmount(() => {
   border-bottom: 1px dashed var(--border-color);
   cursor: pointer;
   border-radius: 4px;
+  transition: background-color 0.25s ease;
+
+  &.flash-up {
+    background-color: rgba(239, 68, 68, 0.16);
+  }
+
+  &.flash-down {
+    background-color: rgba(16, 185, 129, 0.16);
+  }
 
   &:hover {
     background: var(--row-hover);

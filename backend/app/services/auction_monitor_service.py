@@ -148,6 +148,9 @@ class AuctionMonitorService:
         self._em_consecutive_failures: int = 0
         self._universe_lock = asyncio.Lock()
         self._bg_enrich_task: Optional[asyncio.Task] = None
+        self._live_tick_history: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+        self._last_universe_refresh_ts: float = 0.0
+        self._benchmark_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
 
     @staticmethod
     def _is_live_bidding_stage(active_date: str) -> bool:
@@ -298,6 +301,40 @@ class AuctionMonitorService:
             exp, cached = self._tick_cache[cache_key]
             if now_ts < exp:
                 return cached
+
+        # 0. Check our own 1-second live-recorded tick ring buffer first!
+        target_d = trade_date or today_cn().isoformat()
+        live_pts = (self._live_tick_history.get(target_d) or {}).get(six)
+        if live_pts and len(live_pts) >= 3:
+            def _pick_live(s_t: str, e_t: str, last: bool = True) -> Optional[Dict[str, Any]]:
+                ms = [p for p in live_pts if s_t <= p["time"] <= e_t]
+                if not ms:
+                    return None
+                return ms[-1] if last else ms[0]
+
+            c15 = _pick_live("09:15:00", "09:15:59", True) or _pick_live("09:15:00", "09:16:30", False)
+            c20 = _pick_live("09:19:50", "09:20:20", False) or _pick_live("09:19:30", "09:20:59", True)
+            c25 = _pick_live("09:24:50", "09:25:30", True) or live_pts[-1]
+            return {
+                "stock_code": six,
+                "stock_name": live_pts[-1].get("name") or six,
+                "trade_date": target_d,
+                "pre_close": live_pts[-1].get("pre_close"),
+                "source": "realtime_ticks",
+                "live_auction_window": in_live_auction,
+                "server_time": now_cn.strftime("%H:%M:%S"),
+                "ticks": [
+                    {
+                        "time": p["time"],
+                        "price": p["price"],
+                        "pct": p["pct"],
+                        "volume_hands": p["volume_hands"],
+                        "amount_yuan": p["amount_yuan"],
+                    }
+                    for p in live_pts
+                ],
+                "checkpoints": {"0915": c15, "0920": c20, "0925": c25},
+            }
 
         # 1. Check persisted full-tick archive in SQLite first (unless actively live-refreshing)
         if not (force and in_live_auction):
@@ -1015,13 +1052,164 @@ class AuctionMonitorService:
                 "rows": final_rows,
             }
             if live_bidding:
-                ttl = 4
+                # Slow metadata universe refreshes every 12s while 1s Tencent pump updates live prices/seals every 1s!
+                ttl = 12
             elif active_date == today_cn().isoformat():
                 ttl = 120
             else:
                 ttl = 1800
             self._universe_cache[active_date] = (time.monotonic() + ttl, universe)
+            self._last_universe_refresh_ts = time.monotonic()
             return universe
+
+    async def refresh_live_quotes_fast(self, active_date: Optional[str] = None) -> bool:
+        """1-second ultra-fast quote & call-auction seal overlay via parallel Tencent batch (~180ms, 0 HiThink calls)."""
+        target_date = active_date or today_cn().isoformat()
+        cached_entry = self._universe_cache.get(target_date)
+        if not cached_entry:
+            # Bootstrap universe once if not warm yet
+            _, _, prev_date, _ = await self._resolve_active_and_prev_dates(None, target_date)
+            await self._get_daily_universe(None, target_date, prev_date, force=False)
+            cached_entry = self._universe_cache.get(target_date)
+            if not cached_entry:
+                return False
+
+        _, universe = cached_entry
+        rows_map: Dict[str, Dict[str, Any]] = universe.get("rows") or {}
+        if not rows_map:
+            return False
+
+        now_cn = datetime.now(CN_TZ)
+        is_live_bidding = self._is_live_bidding_stage(target_date)
+        is_intraday = (
+            target_date == today_cn().isoformat()
+            and now_cn.weekday() < 5
+            and (
+                (now_cn.hour == 9 and now_cn.minute >= 14)
+                or (10 <= now_cn.hour < 15)
+                or (now_cn.hour == 15 and now_cn.minute <= 2)
+            )
+        )
+        if not is_intraday:
+            return False
+
+        # Periodically refresh slow universe discovery in background every 12s during live auction
+        if is_live_bidding and (time.monotonic() - self._last_universe_refresh_ts) >= 12.0:
+            self._last_universe_refresh_ts = time.monotonic()
+
+            async def _bg_refresh_universe():
+                try:
+                    _, _, prev_d, _ = await self._resolve_active_and_prev_dates(None, target_date)
+                    await self._get_daily_universe(None, target_date, prev_d, force=True)
+                except Exception:
+                    pass
+
+            asyncio.create_task(_bg_refresh_universe())
+
+        codes = list(rows_map.keys())[:320]
+        quotes = await tencent_api.get_quotes_batch(codes)
+        if not quotes:
+            return False
+
+        tm_str = now_cn.strftime("%H:%M:%S")
+        day_ticks = self._live_tick_history.setdefault(target_date, {})
+
+        for code, q in quotes.items():
+            row = rows_map.get(code)
+            if not row:
+                continue
+            pre_close = float(q.get("pre_close") or 0)
+            px = float(q.get("price") or 0)
+            b1 = float(q.get("bid1_price") or 0)
+            b1v = float(q.get("bid1_volume") or 0)
+            b2 = float(q.get("bid2_price") or 0)
+            b2v = float(q.get("bid2_volume") or 0)
+            a1 = float(q.get("ask1_price") or 0)
+            a1v = float(q.get("ask1_volume") or 0)
+            a2 = float(q.get("ask2_price") or 0)
+            a2v = float(q.get("ask2_volume") or 0)
+
+            if is_live_bidding:
+                # 09:15-09:25 Level-1 call auction: bid1/ask1 = virtual match price & matched hands, bid2v/ask2v = unmatched seal
+                v_px = b1 if b1 > 0 else (a1 if a1 > 0 else px)
+                if v_px > 0 and pre_close > 0:
+                    v_pct = round(((v_px - pre_close) / pre_close) * 100.0, 2)
+                    matched_hands = b1v if b1 > 0 else a1v
+                    matched_yuan = round(v_px * matched_hands * 100.0, 2)
+                    unm_bid_yuan = round(v_px * b2v * 100.0, 2) if (b2 == 0 and b2v > 0) else 0.0
+                    unm_ask_yuan = round(v_px * a2v * 100.0, 2) if (a2 == 0 and a2v > 0) else 0.0
+                    unm_seal = max(unm_bid_yuan, unm_ask_yuan)
+                    display_seal = unm_seal if unm_seal > 0 else matched_yuan
+
+                    row["auction_price"] = v_px
+                    row["auction_pct"] = v_pct
+                    row["current_price"] = v_px
+                    row["current_change_pct"] = v_pct
+                    row["auction_amount"] = matched_yuan
+                    row["auction_unmatched"] = b2v if unm_bid_yuan >= unm_ask_yuan else -a2v
+                    row["seal_amount_yuan"] = display_seal
+
+                    thresh = _limit_threshold_pct(code, row.get("stock_name"))
+                    row["is_auction_limit_up"] = v_pct >= thresh
+                    row["is_auction_limit_down"] = v_pct <= -thresh
+
+                    # Update live 09:15 / 09:20 / 09:25 nodes in real time
+                    if now_cn.minute == 15 and row.get("seal_0915") is None and display_seal > 0:
+                        row["seal_0915"] = display_seal
+                    if now_cn.minute == 20 and row.get("seal_0920") is None and display_seal > 0:
+                        row["seal_0920"] = display_seal
+                    if display_seal > 0:
+                        row["seal_0925"] = display_seal
+                        if v_pct >= thresh and unm_bid_yuan >= 15_000_000:
+                            row["had_up_seal"] = True
+                        elif v_pct <= -thresh and unm_ask_yuan >= 10_000_000:
+                            row["had_down_seal"] = True
+
+                    # Record 1-second live tick curve in RAM for zero-latency AuctionTickDrawer!
+                    buf = day_ticks.setdefault(code, [])
+                    if not buf or buf[-1]["time"] != tm_str:
+                        buf.append({
+                            "time": tm_str,
+                            "price": v_px,
+                            "pct": v_pct,
+                            "volume_hands": matched_hands,
+                            "amount_yuan": matched_yuan,
+                            "seal_yuan": unm_seal,
+                            "pre_close": pre_close,
+                            "name": row.get("stock_name") or code,
+                        })
+                        if len(buf) > 700:
+                            del buf[:-700]
+            else:
+                # 09:25-15:00 continuous trading: update live current price & change_pct every tick
+                if px > 0:
+                    row["current_price"] = px
+                if q.get("change_pct") is not None:
+                    row["current_change_pct"] = round(float(q["change_pct"]), 2)
+                if not row.get("float_market_cap") and q.get("circulating_value"):
+                    row["float_market_cap"] = float(q["circulating_value"]) * 1e8
+
+        universe["snap_stage"] = "live" if is_live_bidding else "final"
+        return True
+
+    async def build_ws_push_payload(
+        self,
+        *,
+        tab: str = "limit_up_bid",
+        market: str = "a_share",
+        exclude_st: bool = True,
+        trade_date: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Build combined overview + active ranking payload directly from RAM (<5ms)."""
+        overview, ranking = await asyncio.gather(
+            self.get_overview(None, trade_date=trade_date, exclude_st=exclude_st, force=False),
+            self.get_ranking(None, tab=tab, trade_date=trade_date, market=market, exclude_st=exclude_st, force=False),
+        )
+        return {
+            "overview": overview,
+            "ranking": ranking,
+            "server_time": datetime.now(CN_TZ).strftime("%H:%M:%S"),
+        }
 
     async def _build_historical_red_zone(
         self,

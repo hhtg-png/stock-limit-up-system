@@ -1,6 +1,7 @@
 """
 腾讯股票API - 获取实时行情数据（包括准确的换手率）
 """
+import asyncio
 import math
 
 import httpx
@@ -148,33 +149,38 @@ class TencentStockAPI:
         return None
     
     async def get_quotes_batch(self, codes: List[str]) -> Dict[str, Dict]:
-        """批量获取股票行情"""
+        """批量并发获取股票实时行情（80股/片并发，~180ms覆盖300+只）"""
         if not codes:
             return {}
 
         client = await self._get_client()
-        results = {}
+        chunks = [
+            codes[start : start + self.MAX_BATCH_SIZE]
+            for start in range(0, len(codes), self.MAX_BATCH_SIZE)
+        ]
 
-        for start in range(0, len(codes), self.MAX_BATCH_SIZE):
-            chunk = codes[start:start + self.MAX_BATCH_SIZE]
+        async def _fetch_chunk(chunk: List[str]) -> Dict[str, Dict]:
             formatted_codes = [self._format_code(code) for code in chunk]
+            local_res: Dict[str, Dict] = {}
             try:
-                # 腾讯API支持批量查询，用逗号分隔
                 codes_str = ",".join(formatted_codes)
                 response = await client.get(f"{self.BASE_URL}{codes_str}")
-
                 if response.status_code == 200:
-                    # 响应格式: v_sz000001="...";v_sz000002="...";
-                    for line in response.text.strip().split(';'):
+                    for line in response.text.strip().split(";"):
                         if not line.strip():
                             continue
-
-                        data = self._parse_response(line + ';')
+                        data = self._parse_response(line + ";")
                         if data and data.get("code"):
-                            results[data["code"]] = data
+                            local_res[data["code"]] = data
             except Exception as e:
                 logger.warning(f"Batch get quotes error: {e}")
-        
+            return local_res
+
+        chunk_results = await asyncio.gather(*[_fetch_chunk(c) for c in chunks], return_exceptions=True)
+        results: Dict[str, Dict] = {}
+        for part in chunk_results:
+            if isinstance(part, dict):
+                results.update(part)
         return results
     
     async def get_turnover_rates(self, codes: List[str]) -> Dict[str, float]:
