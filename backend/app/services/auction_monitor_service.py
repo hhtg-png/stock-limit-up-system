@@ -1153,17 +1153,16 @@ class AuctionMonitorService:
                     row["is_auction_limit_up"] = v_pct >= thresh
                     row["is_auction_limit_down"] = v_pct <= -thresh
 
-                    # Update live 09:15 / 09:20 / 09:25 nodes in real time
+                    # Update live 09:15 / 09:20 baselines once, and ALWAYS overwrite live seal_0925 so withdrawals drop immediately!
                     if now_cn.minute == 15 and row.get("seal_0915") is None and display_seal > 0:
                         row["seal_0915"] = display_seal
                     if now_cn.minute == 20 and row.get("seal_0920") is None and display_seal > 0:
                         row["seal_0920"] = display_seal
-                    if display_seal > 0:
-                        row["seal_0925"] = display_seal
-                        if v_pct >= thresh and unm_bid_yuan >= 15_000_000:
-                            row["had_up_seal"] = True
-                        elif v_pct <= -thresh and unm_ask_yuan >= 10_000_000:
-                            row["had_down_seal"] = True
+                    row["seal_0925"] = unm_seal if (row["is_auction_limit_up"] or row["is_auction_limit_down"]) else display_seal
+                    if v_pct >= thresh and unm_bid_yuan >= 15_000_000:
+                        row["had_up_seal"] = True
+                    elif v_pct <= -thresh and unm_ask_yuan >= 10_000_000:
+                        row["had_down_seal"] = True
 
                     # Record 1-second live tick curve in RAM for zero-latency AuctionTickDrawer!
                     buf = day_ticks.setdefault(code, [])
@@ -1335,7 +1334,8 @@ class AuctionMonitorService:
         rows.sort(
             key=lambda x: (
                 1 if x.get("is_one_word") else 0,
-                max(float(x.get("seal_0925") or 0), float(x.get("seal_0920") or 0), float(x.get("seal_0915") or 0)),
+                float(x.get("seal_0925") or 0),
+                float(x.get("seal_0920") or 0),
                 float(x.get("auction_amount") or 0),
                 float(x.get("current_change_pct") or 0),
             ),
@@ -1406,9 +1406,10 @@ class AuctionMonitorService:
         red_candidates.sort(
             key=lambda x: (
                 1 if x.get("is_auction_limit_up") else 0,
-                1 if x.get("had_up_seal") else 0,
-                max(float(x.get("seal_0925") or 0), float(x.get("seal_0920") or 0), float(x.get("seal_0915") or 0)),
+                float(x.get("seal_0925") or 0),
+                float(x.get("seal_0920") or 0),
                 float(x.get("auction_amount") or 0),
+                float(x.get("seal_0915") or 0),
             ),
             reverse=True,
         )
@@ -1429,8 +1430,9 @@ class AuctionMonitorService:
         green_candidates.sort(
             key=lambda x: (
                 1 if x.get("is_auction_limit_down") else 0,
-                1 if x.get("had_down_seal") else 0,
-                max(float(x.get("seal_0925") or 0), float(x.get("seal_0920") or 0), float(x.get("seal_0915") or 0)),
+                float(x.get("seal_0925") or 0),
+                float(x.get("seal_0920") or 0),
+                float(x.get("auction_amount") or 0),
                 -float(x.get("auction_pct") or 0),
             ),
             reverse=True,

@@ -103,7 +103,7 @@
               <div v-if="zone.has_checkpoints" class="day-head-cols cols-4">
                 <span>9:15</span>
                 <span>9:20</span>
-                <span>9:25</span>
+                <span>{{ zone.is_active && snapStage === 'live' ? '实时封单↓' : '9:25↓' }}</span>
                 <span class="align-r">{{ zone.is_active ? '现涨' : '收盘' }}</span>
               </div>
               <div v-else class="day-head-cols cols-3">
@@ -205,7 +205,7 @@
               <div v-if="greenZone.has_checkpoints" class="day-head-cols cols-4">
                 <span>9:15</span>
                 <span>9:20</span>
-                <span>9:25</span>
+                <span>{{ snapStage === 'live' ? '实时抛压↓' : '9:25↓' }}</span>
                 <span class="align-r">现涨</span>
               </div>
               <div v-else class="day-head-cols cols-3">

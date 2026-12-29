@@ -166,6 +166,57 @@ class AuctionMonitorApiTests(unittest.TestCase):
         ):
             asyncio.run(_run())
 
+    def test_red_zone_sorts_by_current_seal_not_0915(self):
+        import asyncio
+        from app.services.auction_monitor_service import AuctionMonitorService
+
+        svc = AuctionMonitorService()
+        fake_universe = {
+            "active_date": "2026-12-29",
+            "prev_date": "2026-12-28",
+            "lhb_date": "2026-12-29",
+            "rows": {
+                "000001": {
+                    "stock_code": "000001",
+                    "stock_name": "虚假试盘撤单",
+                    "is_auction_limit_up": True,
+                    "is_auction_limit_down": False,
+                    "had_up_seal": True,
+                    "warn_types_list": ["68710"],
+                    "auction_pct": 10.0,
+                    "auction_amount": 5e7,
+                    "seal_0915": 1.5e9,
+                    "seal_0920": 3e7,
+                    "seal_0925": 2e7,
+                },
+                "000002": {
+                    "stock_code": "000002",
+                    "stock_name": "真抢筹封死",
+                    "is_auction_limit_up": True,
+                    "is_auction_limit_down": False,
+                    "had_up_seal": True,
+                    "warn_types_list": ["68710"],
+                    "auction_pct": 10.0,
+                    "auction_amount": 6e7,
+                    "seal_0915": 5e7,
+                    "seal_0920": 4e8,
+                    "seal_0925": 8e8,
+                },
+            },
+        }
+        with (
+            patch.object(
+                svc,
+                "_resolve_active_and_prev_dates",
+                new=AsyncMock(return_value=("2026-12-29", ["2026-12-29"], "2026-12-28", ["2026-12-29", "2026-12-28"])),
+            ),
+            patch.object(svc, "_get_daily_universe", new=AsyncMock(return_value=fake_universe)),
+            patch("app.services.auction_monitor_service.hithink_finance_service.is_configured", return_value=False),
+        ):
+            out = asyncio.run(svc.get_overview(None))
+            codes = [x["stock_code"] for x in out["red_zones"][0]["items"]]
+            self.assertEqual(codes, ["000002", "000001"])
+
 
 if __name__ == "__main__":
     unittest.main()
