@@ -446,6 +446,37 @@ class DataScheduler:
             misfire_grace_time=1800,
         )
 
+        if settings.L2_AGENT_ENABLED:
+            self.scheduler.add_job(
+                self._archive_l2_auction_0924,
+                CronTrigger(day_of_week="mon-fri", hour=9, minute=24, second=15, timezone=CN_TZ),
+                id="l2_archive_auction_0924",
+                name="L2时间机器09:24竞价定格",
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=45,
+            )
+            for hh, mm in ((9, 35), (10, 0), (10, 30), (11, 25), (13, 15), (14, 30), (14, 57)):
+                self.scheduler.add_job(
+                    self._archive_l2_watchlist_slice,
+                    CronTrigger(day_of_week="mon-fri", hour=hh, minute=mm, timezone=CN_TZ),
+                    id=f"l2_archive_slice_{hh:02d}{mm:02d}",
+                    name=f"L2时间机器盘中切片{hh:02d}:{mm:02d}",
+                    max_instances=1,
+                    coalesce=True,
+                    misfire_grace_time=180,
+                    kwargs={"slot_label": f"{hh:02d}:{mm:02d}盘中切片"},
+                )
+            self.scheduler.add_job(
+                self._cleanup_l2_old_archives,
+                CronTrigger(day_of_week="mon-fri", hour=16, minute=15, timezone=CN_TZ),
+                id="l2_archive_cleanup",
+                name="L2时间机器历史归档清理",
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=1800,
+            )
+
         self.scheduler.add_job(
             self._run_after_close_catchup,
             DateTrigger(
@@ -2451,6 +2482,55 @@ class DataScheduler:
             logger.info("HiThink LHB archive finished: {}", res.get("archived"))
         except Exception as e:
             logger.warning(f"HiThink LHB archive error: {e}")
+
+    async def _archive_l2_auction_0924(self):
+        """09:24:15 自动为当日竞价前 8 强定格真实 L2 十档与委托队列"""
+        try:
+            from app.services.auction_monitor_service import auction_monitor_service
+            from app.services.l2_archive_service import l2_archive_service
+
+            async with async_session_maker() as session:
+                overview = await auction_monitor_service.get_overview(session)
+            red_items = ((overview or {}).get("red_zone") or {}).get("items") or []
+            codes = [item.get("stock_code") for item in red_items[:8] if item.get("stock_code")]
+            if codes:
+                await l2_archive_service.archive_batch(
+                    codes,
+                    trigger_type="auction_0924",
+                    trigger_label="09:24竞价定格",
+                    max_count=8,
+                )
+        except Exception as e:
+            logger.warning(f"L2 09:24 auction archive error: {e}")
+
+    async def _archive_l2_watchlist_slice(self, slot_label: str = "盘中定时切片"):
+        """盘中定时为自选观察池前 10 只核心标的定格 L2 盘口快照"""
+        try:
+            from app.models.watchlist import WatchlistItem
+            from app.services.l2_archive_service import l2_archive_service
+
+            async with async_session_maker() as session:
+                rows = (await session.execute(select(WatchlistItem).limit(12))).scalars().all()
+            codes = [r.stock_code for r in rows if r.stock_code]
+            if codes:
+                await l2_archive_service.archive_batch(
+                    codes,
+                    trigger_type="scheduled_slice",
+                    trigger_label=slot_label,
+                    max_count=10,
+                )
+        except Exception as e:
+            logger.warning(f"L2 watchlist slice archive error: {e}")
+
+    async def _cleanup_l2_old_archives(self):
+        """保留最近 10 个交易日的 L2 时间机器快照"""
+        try:
+            from app.services.l2_archive_service import l2_archive_service
+            removed = l2_archive_service.cleanup_old_archives(keep_days=10)
+            if removed:
+                logger.info("L2 archive cleanup removed {} old date directories", removed)
+        except Exception as e:
+            logger.warning(f"L2 archive cleanup error: {e}")
 
 
 # 全局调度器实例

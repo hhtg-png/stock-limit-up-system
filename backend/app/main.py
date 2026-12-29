@@ -68,6 +68,10 @@ async def lifespan(app: FastAPI):
         await event_bus.start()
         logger.info("EventBus started")
 
+        if settings.L2_AGENT_ENABLED:
+            from app.services.l2_archive_service import l2_archive_service
+            await l2_archive_service.start()
+
         _clear_trading_playbook_runtime(app)
         if settings.TRADING_PLAYBOOK_ENABLED:
             calendar = data_scheduler.get_trading_calendar_service()
@@ -174,6 +178,11 @@ async def lifespan(app: FastAPI):
                 shutdown_cancellation = exc
         except Exception as exc:
             logger.error(f"Trading calendar cleanup failed: {exc}")
+        try:
+            from app.services.l2_archive_service import l2_archive_service
+            await l2_archive_service.stop()
+        except Exception as exc:
+            logger.error(f"L2ArchiveService shutdown failed: {exc}")
         try:
             await event_bus.stop()
         except asyncio.CancelledError as exc:
