@@ -123,6 +123,12 @@ class Settings(BaseSettings):
     HITHINK_FINANCE_API_KEY: Optional[str] = None
     HITHINK_FINANCE_BASE_URL: str = "https://fuyao.aicubes.cn"
 
+    # 独立容器 L2 视觉取数代理配置 (仅本机 127.0.0.1 通信)
+    L2_AGENT_ENABLED: bool = False
+    L2_AGENT_URL: str = "http://127.0.0.1:8123"
+    L2_AGENT_TOKEN: Optional[str] = None
+    L2_AGENT_TIMEOUT_SECONDS: float = 12.0
+
     # 日志配置
     LOG_LEVEL: str = "INFO"
     LOG_FILE: str = "./logs/app.log"

@@ -98,6 +98,7 @@
       <a href="#stock-trading">盘口</a>
       <a href="#stock-timeline">时间线</a>
       <a href="#stock-core">数据</a>
+      <a href="#stock-l2">L2快照</a>
       <a href="#stock-intel">情报</a>
     </nav>
 
@@ -281,6 +282,8 @@
       </div>
     </section>
 
+    <StockL2SnapPanel :stock-code="stockCode" :stock-name="resolvedStockName" />
+
     <StockIntelPanel :stock-code="stockCode" />
   </div>
 </template>
@@ -297,6 +300,7 @@ import { getHotRankSummary } from '@/api/hot-rank'
 import { getLiveReviewList } from '@/api/live-reviews'
 import { getStockProfileBundle } from '@/api/dragon-tiger'
 import StockIntelPanel from '@/components/StockIntelPanel.vue'
+import StockL2SnapPanel from '@/components/StockL2SnapPanel.vue'
 import { useConfigStore } from '@/stores/config'
 import { useWatchlistStore } from '@/stores/watchlist'
 import type { LimitUpDetail, LimitUpStatusChange } from '@/types/limit-up'

@@ -20,7 +20,11 @@ class DatabaseSqliteConfigTests(unittest.TestCase):
 
         self.assertEqual(cursor.commands, [
             "PRAGMA journal_mode=WAL",
+            "PRAGMA synchronous=NORMAL",
             "PRAGMA busy_timeout=30000",
+            "PRAGMA cache_size=-32000",
+            "PRAGMA temp_store=MEMORY",
+            "PRAGMA mmap_size=268435456",
         ])
         self.assertTrue(cursor.closed)
 
